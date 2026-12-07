@@ -4,7 +4,7 @@
 
 | 目录 | 职责 | 当前状态 |
 |---|---|---|
-| [01-requirements](01-requirements/README.md) | 项目定位、功能/非功能规格及验收 | 初始基线；已完成模块拆分及核心场景文档 |
+| [01-requirements](01-requirements/README.md) | 项目定位、功能/非功能规格及验收 | 初始基线；14 份功能需求正文已完成场景化重写，待关联文档优化及整体审查 |
 | 02-architecture | 系统概要设计、模块职责依赖、核心流程 | 待设计 |
 | 03-design | 模块详细设计 | 按需编写 |
 | 04-development | 开发路线、进度及 tasks | 待概要设计后编写 |
