@@ -1,10 +1,10 @@
 # SpanRPC 文档总览
 
-当前阶段：需求定义。优先阅读 [需求文档导读](01-requirements/README.md)，通过 [功能需求总览与索引](01-requirements/功能需求规格说明.md) 查找分模块需求。
+当前阶段：需求定义。优先阅读 [需求文档导读](01-requirements/README.md)，结合 [核心使用场景与流程](01-requirements/核心使用场景与流程.md) 理解框架的使用方式，再通过 [功能需求总览与索引](01-requirements/功能需求规格说明.md) 查找分模块需求。
 
 | 目录 | 职责 | 当前状态 |
 |---|---|---|
-| [01-requirements](01-requirements/README.md) | 项目定位、功能/非功能规格及验收 | 初始基线；功能正文已按 14 个领域拆分 |
+| [01-requirements](01-requirements/README.md) | 项目定位、功能/非功能规格及验收 | 初始基线；已完成模块拆分及核心场景文档 |
 | 02-architecture | 系统概要设计、模块职责依赖、核心流程 | 待设计 |
 | 03-design | 模块详细设计 | 按需编写 |
 | 04-development | 开发路线、进度及 tasks | 待概要设计后编写 |
