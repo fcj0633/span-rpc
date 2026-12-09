@@ -1,6 +1,6 @@
 # 需求质量审查
 
-原始审查基线：[0c496e9](https://github.com/fcj0633/span-rpc/commit/0c496e903ba314d2c52acc190ef44b8d969aafdb)；需求版本 1.0。A 批原审查基线 1.1：[b328771](https://github.com/fcj0633/span-rpc/commit/b328771d8b5c0fc3604323f6e684c1a6b44ce69c)。当前生效需求基线 1.2：[9033d81](https://github.com/fcj0633/span-rpc/commit/9033d811b0da696783049e587e5ff41450548411)。阶段二范围审查的 REV-001~004 已批准、修正并完成文档复核；阶段三 A 批已完成 27/136 项审查，REV-005~012 共 8 项已批准、修正并完成文档复核；B 批 19 项已审查，累计 46/136；REV-013~021 共 9 项待确认，剩余 90 项待审。建议确认 B 批问题并修正复核，再进入 C 批（21 项）。审查记录不替代正式需求，也不代表实现验收通过。
+原始审查基线：[0c496e9](https://github.com/fcj0633/span-rpc/commit/0c496e903ba314d2c52acc190ef44b8d969aafdb)；需求版本 1.0。A 批原审查基线 1.1：[b328771](https://github.com/fcj0633/span-rpc/commit/b328771d8b5c0fc3604323f6e684c1a6b44ce69c)。B 批原审查基线 1.2：[9033d81](https://github.com/fcj0633/span-rpc/commit/9033d811b0da696783049e587e5ff41450548411)。当前生效需求基线 1.3：[d8aa1eb](https://github.com/fcj0633/span-rpc/commit/d8aa1ebcbd7c9892dc682d420ddfa4888884b942)。阶段二范围审查的 REV-001~004 已批准、修正并完成文档复核；阶段三 A 批已完成 27/136 项审查，REV-005~012 共 8 项已批准、修正并完成文档复核；B 批 19 项已审查，累计 46/136；REV-013~021 共 9 项已批准、修正并完成文档复核，剩余 90 项待审。下一批 C（21 项）。审查记录不替代正式需求，也不代表实现验收通过。
 
 | 阶段 | 状态 | 文档 |
 |---|---|---|
