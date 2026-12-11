@@ -1,11 +1,11 @@
 # SpanRPC 文档总览
 
-当前阶段：概要设计H3~H6推荐方案已形成，H7待执行。优先阅读 [需求文档导读](01-requirements/README.md)，结合 [核心使用场景与流程](01-requirements/核心使用场景与流程.md) 理解框架的使用方式，再通过 [功能需求总览与索引](01-requirements/功能需求规格说明.md) 查找分模块需求。
+当前阶段：概要设计H3~H7推荐方案已形成，H8待审查。优先阅读 [需求文档导读](01-requirements/README.md)，结合 [核心使用场景与流程](01-requirements/核心使用场景与流程.md) 理解框架的使用方式，再通过 [功能需求总览与索引](01-requirements/功能需求规格说明.md) 查找分模块需求。
 
 | 目录 | 职责 | 当前状态 |
 |---|---|---|
 | [01-requirements](01-requirements/README.md) | 项目定位、功能/非功能规格及验收 | 基线 1.9；A~G 批逐项审查及阶段四23个场景走查、9项修正复核完成，阶段五及最终复审完成；有条件通过 |
-| [02-architecture](02-architecture/README.md) | 系统概要设计、模块职责依赖、核心流程 | H3~H6推荐方案已形成；H7待执行 |
+| [02-architecture](02-architecture/README.md) | 系统概要设计、模块职责依赖、核心流程 | H3~H7推荐方案已形成；H8待审查 |
 | 03-design | 模块详细设计 | 按需编写 |
 | 04-development | 开发路线、进度及 tasks | 待概要设计后编写 |
 | 05-testing | 测试策略、功能/可靠性/性能报告 | 随开发补充 |
