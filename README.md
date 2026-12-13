@@ -4,7 +4,13 @@ SpanRPC 是一个开发中的轻量级 Java RPC 框架，计划使用 Java 21、
 
 ## 当前阶段
 
-当前工程可以构建三个 Maven 子模块，并在 `span-rpc-core` 中运行 Java 21 冒烟测试。三个模块尚无生产类，JAR 仅含构建元数据，暂不提供 RPC 调用或可运行示例。[服务身份与方法模型设计](docs/03-design/02-服务身份与方法模型.md)的 D1-01 独立范围及[实施任务](docs/04-development/tasks/D1-01-服务身份与方法描述.md)已就绪，待明确开发指令。详见 [D0-01 工程初始化记录](docs/04-development/tasks/D0-01-工程初始化.md#7-实施记录)。
+在 [D0-01 工程初始化](docs/04-development/tasks/D0-01-工程初始化.md#7-实施记录)的基础上，`span-rpc-core` 已实现[服务身份与方法模型](docs/03-design/02-服务身份与方法模型.md)，并通过 [D1-01 六项局部验收](docs/04-development/tasks/D1-01-服务身份与方法描述.md#7-实施记录)。
+
+- `ServiceIdentity` 使用接口二进制名、分组和版本标识服务。P0 默认分组为 `default`，服务版本为 `1.0.0`。
+- `MethodSignature` 根据方法名和按声明顺序排列的擦除参数类型名区分重载。
+- `MethodDescriptor` 校验单个接口方法，保留声明接口、擦除类型、原始泛型和变参信息。
+
+当前尚未实现完整方法目录、远程调用或可运行示例。
 
 | 模块 | 用途 | 当前直接依赖 |
 |---|---|---|
@@ -25,7 +31,7 @@ mvn -version
 mvn clean verify
 ```
 
-构建成功时，父工程和三个子模块均显示 `SUCCESS`。在 `span-rpc-core/target/surefire-reports/` 下可查看 `BuildSmokeTest` 的执行结果。当前三个模块均会出现空 JAR 警告，符合本阶段预期。
+构建成功时，父工程和三个子模块均显示 `SUCCESS`。在 `span-rpc-core/target/surefire-reports/` 下可查看模型测试和构建冒烟测试的结果。仅 Nacos 适配和示例模块尚无生产类，构建时会出现空 JAR 警告。
 
 如需同时检查模块依赖，在同一次构建中输出依赖树，无需预先执行 `mvn install`。
 

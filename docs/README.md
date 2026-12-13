@@ -1,13 +1,13 @@
 # SpanRPC 文档总览
 
-[D0-01 工程初始化](04-development/tasks/D0-01-工程初始化.md#7-实施记录)已完成，Java 21 多模块构建和冒烟测试通过。D1-01详细设计及任务已就绪，尚未实施。优先阅读 [需求文档导读](01-requirements/README.md)，结合 [核心使用场景与流程](01-requirements/核心使用场景与流程.md) 理解框架的使用方式，再通过 [功能需求总览与索引](01-requirements/功能需求规格说明.md) 查找分模块需求。
+[D0-01 工程初始化](04-development/tasks/D0-01-工程初始化.md#7-实施记录)和 [D1-01 服务身份与方法描述](04-development/tasks/D1-01-服务身份与方法描述.md#7-实施记录)已完成。core 已具备服务身份、方法签名和单方法声明描述，完整方法目录尚未实施。优先阅读 [需求文档导读](01-requirements/README.md)，结合 [核心使用场景与流程](01-requirements/核心使用场景与流程.md) 理解框架的使用方式，再通过 [功能需求总览与索引](01-requirements/功能需求规格说明.md) 查找分模块需求。
 
 | 目录 | 职责 | 当前状态 |
 |---|---|---|
 | [01-requirements](01-requirements/README.md) | 项目定位、功能/非功能规格及验收 | 基线 1.10（Java 21）；A~G 批逐项审查及阶段四23个场景走查、9项修正复核完成，阶段五及最终复审完成；有条件通过 |
 | [02-architecture](02-architecture/README.md) | 系统概要设计、模块职责依赖、核心流程 | H3~H7推荐方案已形成；H8最终复核完成，DEV-PLAN-01已完成 |
-| [03-design](03-design/README.md) | 模块详细设计、设计依赖及准入 | DESIGN-PLAN-01 和 DESIGN-D0 已完成 |
-| [04-development](04-development/README.md) | 开发路线、任务及准入 | DEV-PLAN-01、TASK-D0-01 和 D0-01 已完成 |
+| [03-design](03-design/README.md) | 模块详细设计、设计依赖及准入 | DESIGN-D0 和 DESIGN-D1-SVC 的 D1-01 范围已验证 |
+| [04-development](04-development/README.md) | 开发路线、任务及准入 | D0-01 和 D1-01 已完成，D1-02 尚未实施 |
 | 05-testing | 测试策略、功能/可靠性/性能报告 | 随开发补充 |
 | [06-decisions](06-decisions/技术决策记录.md) | 重要技术及需求决策 | D01–D18 及 CR-001~072 已记录，OPEN-01~14 剩余细节待确定 |
 | 07-guides | 快速开始、配置、扩展指南 | 随可用版本补充 |
