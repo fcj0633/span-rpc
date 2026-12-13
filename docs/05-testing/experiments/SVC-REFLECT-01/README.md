@@ -90,3 +90,36 @@ L bridge=get[] targets=[get[]/String default=false]
 采用真实擦除签名索引与独立本地Method映射，保留真实不同擦除键；同键选择最具体返回并保留各声明视图；通过接口继承上下文绑定TypeVariable，桥接匹配基于可信原始声明与精确解析形状，非远程输入。普通default始终不能作为业务目标。访问准备仅针对已授权真实方法。正式算法与类接口见[02详细设计](../../../03-design/02-服务身份与方法模型.md)，实施见[D1-02任务](../../../04-development/tasks/D1-02-可信方法目录与声明类型.md)。
 
 局限：这是Java21规范+具体javac/Proxy行为及最小解析/桥接原型的验证，不是生产目录完整实现、全部编译器/字节码情况证明或JVM版本兼容承诺。尚未运行生产D1-02测试、V2序列化、网络或并发验证。复杂合法继承若出现反例，必须先修正设计，不默认拒绝受正式需求支持的方法。V2必须进一步验证全部类型视图、数值/DTO/结构保护，D5需验证原生Proxy适用限制；不扩大或缩小正式功能。
+
+## 5. 补充反例：精确类型形状相等不足以识别合法覆盖
+
+初版研究原型仅比较上下文形状。进一步按照JLS 8.4.2/8.4.4检查合法覆盖，构造了GenericBridge三种声明，实际编译通过；旧原型均输出targets=[]并触发唯一性断言（实验主动捕获并记录）。不能据此拒绝整个合法接口，尤其不能影响其中其他合规业务方法。
+
+| 声明 | 旧算法失败原因 | 修正 |
+|---|---|---|
+| Parent<T>的<U> T m(U)由Child的<V> String m(V)覆盖 | U/V属于不同Method，真实TypeVariable不同 | 按方法类型参数声明位置归一，比较对应bounds及参数 |
+| 参数化List<T>由raw List方法覆盖且返回协变 | Parameterized与Named不相等 | 按方向比较候选声明与原声明在上下文中的擦除签名 |
+| T绑定String，同时方法级<U>变为<V> | 接口绑定正确但方法变量身份不同 | 先解析接口上下文，再归一方法变量 |
+
+真实执行（同一环境）：
+
+```bash
+javac --release 21 -cp out -d out consumer/GenericBridge.java
+java -cp out consumer.GenericBridge
+javac --release 21 -cp out -d out consumer/OverrideProbe.java
+java -cp out consumer.OverrideProbe
+```
+
+前一个实验的旧匹配失败已确认；后一个实验对新旧共七个桥接入口匹配均得到一个真实候选，断言通过。实际输出：
+
+```text
+C bridge=m[class java.lang.Object] candidates=[public abstract <V> java.lang.String consumer.GenericBridge$C.m(V)]
+RawC bridge=m[interface java.util.List] candidates=[public abstract java.lang.String consumer.GenericBridge$RawC.m(java.util.List)]
+C2 bridge=m[class java.lang.Object, class java.lang.Object] candidates=[public abstract <V> java.lang.String consumer.GenericBridge$C2.m(java.lang.String,V)]
+Specialized bridge=get[] candidates=[public abstract java.lang.String probe.Fixtures$Specialized.get()]
+Specialized bridge=set[class java.lang.Object] candidates=[public abstract void probe.Fixtures$Specialized.set(java.lang.String)]
+DefaultSpecialized bridge=put[class java.lang.Object] candidates=[public default void probe.Fixtures$DefaultSpecialized.put(java.lang.String)]
+H bridge=m[class java.lang.Object] candidates=[public abstract T consumer.BridgeExtra$G.m(T)]
+```
+
+上列实际打印为七行（七个入口）；三个新增反例及四个原用例入口均成功。OverrideProbe为限定fixture的字符串原型，不等同完整JLS算法；正式设计采用TypeShape结构、方法变量比较槽位、bounds及上下文擦除，明确失败分支。raw及未绑定泛型仍不意味着V2承诺支持；普通default源候选只用来阻断远程映射。研究证据的用途是排除错误机制，不能冒充生产测试。
