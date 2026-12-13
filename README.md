@@ -4,13 +4,16 @@ SpanRPC 是一个开发中的轻量级 Java RPC 框架，计划使用 Java 21、
 
 ## 当前阶段
 
-在 [D0-01 工程初始化](docs/04-development/tasks/D0-01-工程初始化.md#7-实施记录)的基础上，`span-rpc-core` 已实现[服务身份与方法模型](docs/03-design/02-服务身份与方法模型.md)，并通过 [D1-01 六项局部验收](docs/04-development/tasks/D1-01-服务身份与方法描述.md#7-实施记录)。
+在 [D0-01 工程初始化](docs/04-development/tasks/D0-01-工程初始化.md#7-实施记录)的基础上，`span-rpc-core` 已实现[服务身份与方法模型](docs/03-design/02-服务身份与方法模型.md)，通过 [D1-01 六项局部验收](docs/04-development/tasks/D1-01-服务身份与方法描述.md#7-实施记录)和 [D1-02 七项局部验收](docs/04-development/tasks/D1-02-可信方法目录与声明类型.md#4-实施记录)。
 
 - `ServiceIdentity` 使用接口二进制名、分组和版本标识服务。P0 默认分组为 `default`，服务版本为 `1.0.0`。
 - `MethodSignature` 根据方法名和按声明顺序排列的擦除参数类型名区分重载。
 - `MethodDescriptor` 校验单个接口方法，保留声明接口、擦除类型、原始泛型和变参信息。
+- `TypeShape` 和 `InterfaceTypeResolver` 在服务接口的继承上下文中解析泛型声明，保留未绑定变量及通配符。
+- `MethodCatalog` 和 `ServiceMethod` 按真实擦除签名建立不可变目录，保留同键声明视图。经验证的桥接方法只用于本地映射。
+- `ServiceDefinition` 和 `BoundMethod` 为提供者准备可信接口方法的访问权限和目标绑定，准备期间不调用业务方法。
 
-当前尚未实现完整方法目录、远程调用或可运行示例。已基于[Java 21反射研究及实验](docs/05-testing/experiments/SVC-REFLECT-01/README.md)明确D1-02目录和声明类型设计，[实施任务](docs/04-development/tasks/D1-02-可信方法目录与声明类型.md)待授权；V2仍待验证。
+目录与绑定仅在本地生效。[Java 21 反射实验](docs/05-testing/experiments/SVC-REFLECT-01/README.md)及目录测试覆盖了继承、泛型和桥接行为。实际序列化支持、数据恢复与资源限制仍待 V2 验证。尚未实现远程调用或可运行示例。
 
 | 模块 | 用途 | 当前直接依赖 |
 |---|---|---|
@@ -31,7 +34,7 @@ mvn -version
 mvn clean verify
 ```
 
-构建成功时，父工程和三个子模块均显示 `SUCCESS`。在 `span-rpc-core/target/surefire-reports/` 下可查看模型测试和构建冒烟测试的结果。仅 Nacos 适配和示例模块尚无生产类，构建时会出现空 JAR 警告。
+构建成功时，父工程和三个子模块均显示 `SUCCESS`。在 `span-rpc-core/target/surefire-reports/` 下可查看模型、目录、提供者绑定和构建冒烟测试的结果。仅 Nacos 适配和示例模块尚无生产类，构建时会出现空 JAR 警告。
 
 如需同时检查模块依赖，在同一次构建中输出依赖树，无需预先执行 `mvn install`。
 

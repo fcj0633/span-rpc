@@ -6,8 +6,8 @@
 |---|---|---|
 | [01-requirements](01-requirements/README.md) | 项目定位、功能/非功能规格及验收 | 基线 1.10（Java 21）；A~G 批逐项审查及阶段四23个场景走查、9项修正复核完成，阶段五及最终复审完成；有条件通过 |
 | [02-architecture](02-architecture/README.md) | 系统概要设计、模块职责依赖、核心流程 | H3~H7推荐方案已形成；H8最终复核完成，DEV-PLAN-01已完成 |
-| [03-design](03-design/README.md) | 模块详细设计、设计依赖及准入 | DESIGN-D0及D1-01已验收；D1-02详细设计就绪 |
-| [04-development](04-development/README.md) | 开发路线、任务及准入 | D0-01及D1-01已完成；D1-02任务就绪、待实施 |
+| [03-design](03-design/README.md) | 模块详细设计、设计依赖及准入 | 工程、服务模型与本地目录已通过局部验收，V2 待验证 |
+| [04-development](04-development/README.md) | 开发路线、任务及准入 | D0-01、D1-01、[D1-02](04-development/tasks/D1-02-可信方法目录与声明类型.md#4-实施记录)已完成 |
 | [05-testing](05-testing/experiments/SVC-REFLECT-01/README.md) | 实际技术验证及后续测试报告 | SVC-REFLECT-01 Java21反射实验完成；V1~V5尚未执行 |
 | [06-decisions](06-decisions/技术决策记录.md) | 重要技术及需求决策 | D01–D18 及 CR-001~072 已记录，OPEN-01~14 剩余细节待确定 |
 | 07-guides | 快速开始、配置、扩展指南 | 随可用版本补充 |
