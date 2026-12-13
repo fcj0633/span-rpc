@@ -10,7 +10,7 @@ SpanRPC 是一个开发中的轻量级 Java RPC 框架，计划使用 Java 21、
 - `MethodSignature` 根据方法名和按声明顺序排列的擦除参数类型名区分重载。
 - `MethodDescriptor` 校验单个接口方法，保留声明接口、擦除类型、原始泛型和变参信息。
 
-当前尚未实现完整方法目录、远程调用或可运行示例。
+当前尚未实现完整方法目录、远程调用或可运行示例。已基于[Java 21反射研究及实验](docs/05-testing/experiments/SVC-REFLECT-01/README.md)明确D1-02目录和声明类型设计，[实施任务](docs/04-development/tasks/D1-02-可信方法目录与声明类型.md)待授权；V2仍待验证。
 
 | 模块 | 用途 | 当前直接依赖 |
 |---|---|---|
