@@ -1,15 +1,15 @@
 # SpanRPC 文档总览
 
-当前阶段：概要设计H3~H7推荐方案已形成，H8最终复核完成，建议有条件通过，待负责人确认准入。优先阅读 [需求文档导读](01-requirements/README.md)，结合 [核心使用场景与流程](01-requirements/核心使用场景与流程.md) 理解框架的使用方式，再通过 [功能需求总览与索引](01-requirements/功能需求规格说明.md) 查找分模块需求。
+当前阶段：概要设计H3~H7推荐方案已形成，H8最终复核完成，DEV-PLAN-01已完成。优先阅读 [需求文档导读](01-requirements/README.md)，结合 [核心使用场景与流程](01-requirements/核心使用场景与流程.md) 理解框架的使用方式，再通过 [功能需求总览与索引](01-requirements/功能需求规格说明.md) 查找分模块需求。
 
 | 目录 | 职责 | 当前状态 |
 |---|---|---|
-| [01-requirements](01-requirements/README.md) | 项目定位、功能/非功能规格及验收 | 基线 1.9；A~G 批逐项审查及阶段四23个场景走查、9项修正复核完成，阶段五及最终复审完成；有条件通过 |
-| [02-architecture](02-architecture/README.md) | 系统概要设计、模块职责依赖、核心流程 | H3~H7推荐方案已形成；H8最终复核完成，建议有条件通过，待负责人确认准入 |
+| [01-requirements](01-requirements/README.md) | 项目定位、功能/非功能规格及验收 | 基线 1.10（Java 21）；A~G 批逐项审查及阶段四23个场景走查、9项修正复核完成，阶段五及最终复审完成；有条件通过 |
+| [02-architecture](02-architecture/README.md) | 系统概要设计、模块职责依赖、核心流程 | H3~H7推荐方案已形成；H8最终复核完成，DEV-PLAN-01已完成 |
 | 03-design | 模块详细设计 | 按需编写 |
-| 04-development | 开发路线、进度及 tasks | 下一步DEV-PLAN-01，尚未创建 |
+| [04-development](04-development/README.md) | 开发路线、任务及准入 | DEV-PLAN-01完成；D0-01待实施 |
 | 05-testing | 测试策略、功能/可靠性/性能报告 | 随开发补充 |
-| [06-decisions](06-decisions/技术决策记录.md) | 重要技术及需求决策 | D01–D18 及 CR-001~071 已记录，OPEN-01~14 剩余细节待确定 |
+| [06-decisions](06-decisions/技术决策记录.md) | 重要技术及需求决策 | D01–D18 及 CR-001~072 已记录，OPEN-01~14 剩余细节待确定 |
 | 07-guides | 快速开始、配置、扩展指南 | 随可用版本补充 |
 
 尚未开始的目录在产生实际文档时建立，Git 不跟踪空目录。不创建空白设计或假测试报告。
