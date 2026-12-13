@@ -4,7 +4,7 @@ SpanRPC 是一个开发中的轻量级 Java RPC 框架，计划使用 Java 21、
 
 ## 当前阶段
 
-当前工程可以构建三个 Maven 子模块，并在 `span-rpc-core` 中运行 Java 21 冒烟测试。三个模块尚无生产类，JAR 仅含构建元数据，暂不提供 RPC 调用或可运行示例。详见 [D0-01 工程初始化记录](docs/04-development/tasks/D0-01-工程初始化.md#7-实施记录)。
+当前工程可以构建三个 Maven 子模块，并在 `span-rpc-core` 中运行 Java 21 冒烟测试。三个模块尚无生产类，JAR 仅含构建元数据，暂不提供 RPC 调用或可运行示例。[服务身份与方法模型设计](docs/03-design/02-服务身份与方法模型.md)的 D1-01 独立范围及[实施任务](docs/04-development/tasks/D1-01-服务身份与方法描述.md)已就绪，待明确开发指令。详见 [D0-01 工程初始化记录](docs/04-development/tasks/D0-01-工程初始化.md#7-实施记录)。
 
 | 模块 | 用途 | 当前直接依赖 |
 |---|---|---|
