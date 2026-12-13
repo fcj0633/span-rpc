@@ -1,0 +1,30 @@
+# Maven and Java
+target/
+*.class
+
+# IDE settings
+.idea/
+*.iml
+.vscode/
+.settings/
+.classpath
+.project
+
+# Local configuration and credentials
+settings.xml
+settings-security.xml
+.env
+.env.*
+!.env.example
+*.key
+*.p12
+*.jks
+
+# Logs and temporary files
+*.log
+*.log.*
+*.tmp
+*.swp
+*.hprof
+.DS_Store
+Thumbs.db

@@ -1,10 +1,37 @@
 # SpanRPC
 
-SpanRPC 是一个规划中的轻量级 Java RPC 框架，基于 Java 21、Netty 和 TCP，优先支持 Nacos 服务注册与发现。目标是在有限功能范围内实现正确、并发安全、资源可控、故障行为明确的远程调用。
+SpanRPC 是一个开发中的轻量级 Java RPC 框架，计划使用 Java 21、Netty 和 TCP，支持固定地址直连及 Nacos 服务注册与发现。项目关注调用正确性、并发安全、资源上限与故障处理。
 
 ## 当前阶段
 
-需求最终复审有条件通过，概要设计准备阶段已完成，已形成总体架构至扩展与工程结构推荐方案（H3~H7，H8最终复核完成，按条件进入开发规划；DEV-PLAN-01及DESIGN-PLAN-01已完成，DESIGN-D0工程详细设计已完成，TASK-D0-01任务文档已完成，下一步D0-01）；关键技术风险按设计阶段渐进验证。尚未交付可运行框架。下述内容是规划目标，不代表已实现功能。
+当前工程可以构建三个 Maven 子模块，并在 `span-rpc-core` 中运行 Java 21 冒烟测试。三个模块尚无生产类，JAR 仅含构建元数据，暂不提供 RPC 调用或可运行示例。详见 [D0-01 工程初始化记录](docs/04-development/tasks/D0-01-工程初始化.md#7-实施记录)。
+
+| 模块 | 用途 | 当前直接依赖 |
+|---|---|---|
+| `span-rpc-core` | 原生 Java 核心 | 仅测试使用 JUnit Jupiter |
+| `span-rpc-registry-nacos` | Nacos 适配 | `span-rpc-core` |
+| `span-rpc-examples` | 示例应用 | `span-rpc-core`、`span-rpc-registry-nacos` |
+
+## 构建与测试
+
+安装完整的 JDK 21 和 Maven 3.9.x，将 `JAVA_HOME` 指向 JDK 21。首次构建需要能从 Maven 仓库解析插件和 JUnit，无需启动 Nacos。
+
+在仓库根目录执行以下命令，确认 `java`、`javac` 和 Maven 使用的 Java 均为 21。
+
+```sh
+java -version
+javac -version
+mvn -version
+mvn clean verify
+```
+
+构建成功时，父工程和三个子模块均显示 `SUCCESS`。在 `span-rpc-core/target/surefire-reports/` 下可查看 `BuildSmokeTest` 的执行结果。当前三个模块均会出现空 JAR 警告，符合本阶段预期。
+
+如需同时检查模块依赖，在同一次构建中输出依赖树，无需预先执行 `mvn install`。
+
+```sh
+mvn clean verify org.apache.maven.plugins:maven-dependency-plugin:3.8.1:tree
+```
 
 ## 文档入口
 
