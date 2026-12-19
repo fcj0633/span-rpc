@@ -13,7 +13,7 @@ SpanRPC 是一个开发中的轻量级 Java RPC 框架，计划使用 Java 21、
 - `MethodCatalog` 和 `ServiceMethod` 按真实擦除签名建立不可变目录，保留同键声明视图。经验证的桥接方法只用于本地映射。
 - `ServiceDefinition` 和 `BoundMethod` 为提供者准备可信接口方法的访问权限和目标绑定，准备期间不调用业务方法。
 
-目录与绑定仅在本地生效。[Java 21 反射实验](docs/05-testing/experiments/SVC-REFLECT-01/README.md)及目录测试覆盖了继承、泛型和桥接行为。[序列化候选设计](docs/03-design/06-RPC协议与序列化设计.md)依据 [D1-V2 隔离实验](docs/05-testing/experiments/D1-V2/README.md)形成，待评审，尚未引入生产序列化依赖。尚未实现远程调用或可运行示例。
+目录与绑定仅在本地生效。[Java 21 反射实验](docs/05-testing/experiments/SVC-REFLECT-01/README.md)及目录测试覆盖了继承、泛型和桥接行为。[序列化总体路线](docs/03-design/06A-序列化总体技术路线评审.md)已确认，优先采用 Jackson Core。[普通 DTO 细则](docs/03-design/06B-普通DTO与属性绑定设计.md)已有[隔离实验](docs/05-testing/experiments/V2-02/README.md)支持，仍待评审，尚未引入生产序列化依赖。尚未实现远程调用或可运行示例。
 
 | 模块 | 用途 | 当前直接依赖 |
 |---|---|---|
