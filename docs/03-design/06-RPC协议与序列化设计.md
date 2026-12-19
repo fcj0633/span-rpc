@@ -1,6 +1,6 @@
 # 06 RPC 协议与序列化设计
 
-**DESIGN-PRO · 序列化部分 · 候选待评审**　2026-12-14，Java 21，需求 1.10，输入 [4ff3e57](https://github.com/fcj0633/span-rpc/commit/4ff3e57f94558274e2f6e4d23dc7a2ab6d0153ff)。本文交付 D1-V2 的方案和 D2 消息体候选设计。§9 列出需要确认的行为。正式帧布局、错误码和传输所有权仍按独立门槛推进。没有编码授权、生产依赖变更或验收放行。
+**DESIGN-PRO · 序列化部分 · 候选待评审**　2026-12-14，Java 21，需求 1.10，输入 [4ff3e57](https://github.com/fcj0633/span-rpc/commit/4ff3e57f94558274e2f6e4d23dc7a2ab6d0153ff)。2026-12-19 已按[路线评审](06A-序列化总体技术路线评审.md)修订 §2～4 的候选表示及 §9 评审项，未更改正式需求。本文交付 D1-V2 的方案和 D2 消息体候选设计。§9 列出需要确认的行为。正式帧布局、错误码和传输所有权仍按独立门槛推进。没有编码授权、生产依赖变更或验收放行。
 
 ## 1. 从一次调用看问题
 
@@ -27,9 +27,9 @@
 | [Gson 2.13.2 JsonReader](https://github.com/google/gson/blob/gson-parent-2.13.2/gson/src/main/java/com/google/gson/stream/JsonReader.java) | 流式读取，可限制嵌套。nextLong 有从双精度转换的分支 | 备选。仍需按原始数字文本校验、额外证明字符串、名称、数字和写端限制。本轮未跑 Gson 对照，不作速度、内存排名 |
 | [Jackson 2.21 维护线](https://github.com/FasterXML/jackson/wiki/Jackson-Release-2.21)、[读取约束](https://github.com/FasterXML/jackson-core/blob/jackson-core-2.21.10/src/main/java/com/fasterxml/jackson/core/StreamReadConstraints.java#L141-L245)、[UTF-8 输出](https://github.com/FasterXML/jackson-core/blob/jackson-core-2.21.10/src/main/java/com/fasterxml/jackson/core/json/UTF8JsonGenerator.java) | 有读写深度、读字符串/名称/数字等保护，部分检查按缓冲增长触发，生成器会缓存输出 | 首选。显式校验业务边界，在生成器之外再限制实际字节，关闭成功后才能移交 |
 
-[V2-01](../05-testing/experiments/V2-01/README.md)证明了从 TypeShape 到 Jackson JavaType 的递归转换可行，尤其是泛型数组。这解决了“生成哪类对象”。[补充实验 A～C](../05-testing/experiments/D1-V2/README.md)还发现直接绑定会留下缺属性默认值、吞并 Set 重复项、在外层检查前构造全部对象，按父类写出会漏掉子类属性。先校验对象再交给 Writer 还会二次访问 getter，两次内容可以不同。
+[V2-01](../05-testing/experiments/V2-01/README.md)证明了从 TypeShape 到 Jackson JavaType 的递归转换可行，尤其是泛型数组。这解决了“生成哪类对象”。[补充实验 A～C](../05-testing/experiments/D1-V2/README.md)还发现直接绑定会留下缺属性默认值、吞并 Set 重复项、在外层检查前构造全部对象，按父类写出会漏掉子类属性。先手工读取属性校验，再交给 Writer 可能二次访问 getter，两次内容可以不同。
 
-有三条可行性不同的路径。
+以下为最初三类考虑。[路线评审 §3](06A-序列化总体技术路线评审.md)进一步区分逐项绑定、预检和定制模块。新增[对照实测](../05-testing/experiments/D1-V2/路线评审对照.md)表明直接 Writer 对样例只取值一次，逐项 Reader 可以在构造第二个外层对象前拒绝，但外层限制不能自动覆盖嵌套属性。
 
 1. 普通 ObjectReader/Writer 加开关。开发量小，以上反例已排除直接使用。
 2. 先流式验证整段再交给 Databind，或定制每类序列化器。前者多一次解析，需证明验证和绑定对每个 token 理解一致，写端仍有二次取值风险。后者能做单次遍历，但需同时管理 Jackson 扩展和中立合同。若后续已有大量自定义绑定需求，可再评估。
@@ -37,37 +37,35 @@
 
 ## 3. 对象职责与接口
 
-拟放在 `span-rpc-core` 的 `edu.swu.fcj.spanrpc.codec`，内置适配放 `codec.json`。依赖方向为装配层 → 中立合同及实现，协议/调用层 → 中立合同 → model。model 不依赖编解码器。以下为候选 Java 签名，供评审边界，不是公开 API。
+2026-12-19 依据[总体技术路线评审](06A-序列化总体技术路线评审.md)修订候选。原[全量类型表草案](https://github.com/fcj0633/span-rpc/blob/f517a9275156955222793581427032af26615381/docs/03-design/06-RPC协议与序列化设计.md)保留在历史中。拟放在 `span-rpc-core` 的 `edu.swu.fcj.spanrpc.codec`，内置适配放 `codec.json`。装配层选择实现，协议与调用层依赖中立合同，model 不依赖 codec。以下为内部签名草案，尚未冻结。
 
 ```java
 record Limits(int maxDepth, int maxItems, int maxValues, int maxChars, int maxNumberChars) {}
-record Property(String name, Method getter, Method setter, int typeId) {}
-record MethodPlan(MethodSignature key, List<Integer> arguments, OptionalInt result, TypeTable types) {}
-record PreparedService(MethodCatalog catalog, Map<MethodSignature, PlanEntry> entries) {}
+record MethodPlan(List<TypeShape> arguments, TypeShape result, BeanIndex beans) {}
 
-interface PlanCompiler {
-    PreparedService prepare(MethodCatalog catalog, Limits limits) throws PlanFailure;
-}
 interface BodyCodec {
-    String id();
     void writeArguments(MethodPlan plan, Object[] args, OutputStream out, Operation op) throws CodecFailure;
     Object[] readArguments(MethodPlan plan, InputStream in, Operation op) throws CodecFailure;
     void writeValue(MethodPlan plan, Object value, OutputStream out, Operation op) throws CodecFailure;
     Object readValue(MethodPlan plan, InputStream in, Operation op) throws CodecFailure;
+    void writeError(ErrorBody error, OutputStream out, Operation op) throws CodecFailure;
+    ErrorBody readError(InputStream in, Operation op) throws CodecFailure;
 }
 ```
 
-- **PlanEntry** 是 Ready(MethodPlan) 或 Unsupported(原因、位置)。每个真实键都有条目。计划按服务身份与具体接口隔离，不能仅按 MethodSignature 全局缓存。参数列表、属性列表、索引和类型表冻结后发布，方法对象仅供包内受控调用，不交给业务修改。result 为空仅表示 void。
-- **TypeTable** 以局部整数 ID 索引封闭节点。标量保存声明 Class 和 primitive 标志，枚举增加按 name 索引，数组保存恢复组件 Class 和子 ID，List/Set/Map 保存元素或值 ID，Bean 保存具体 Class、无参构造、按名称排序的 Property 列表与名称到槽位索引。ID 仅在本表有效，网络无权指定。
-- **Operation** 每段独占。包含方向、固定 Limits、剩余值数、深度、编码当前路径身份集合和停止检查入口 `void checkpoint()`。每次进入值、调用用户方法前后、分块写及最终交接前检查。客户端读取尝试的单调时钟预算与终止信号，提供者读取自己的关闭信号。发现终止即放弃产物，最终提交仍由调用协调者裁决。
-- **输入与输出** 由核心创建，只暴露当前业务区的限长视图和受限暂存流。适配器不得保留流、关闭底层连接、创建后台任务或返回依赖 parser 的惰性对象。失败抛 CodecFailure，包含方向、原因、有限槽位路径和本地原因，不携带业务数据。准备阶段的内部错误或配置错误为 PlanFailure。
-- **替换边界** 由核心传入同一计划、预算和受限流。替代件负责相同结构、类型和完整消费合同，核心复查实参数量、根类型、返回分支与输出封存状态。流已读到末尾可能只是 parser 预读，不能替代适配器验证单根及 EOF。EXT-01 对受信组件做合同测试，不能靠外层事后检查证明任意实现内部分配有界。初始化或执行失败明确返回，禁止自动切回默认实现。P0 无 SPI。
+- **准备入口。** 内部具体函数 `Map<ServiceMethod, PlanEntry> prepare(MethodCatalog catalog, Limits limits) throws PlanFailure` 消费一个既有目录，不新增可替换 PlanCompiler 或另建服务路由。提供者从 ServiceDefinition.catalog() 取得它，消费者从本地引用取得。绑定到该目录实例的不可变结果随暴露/引用发布与释放。运行时先由 find 或 resolveLocal 定位同一目录内的 ServiceMethod，再查相应条目。不得用重新 inspect 得到的对象查另一张表。
+- **PlanEntry 与 MethodPlan。** 条目为 Ready(MethodPlan) 或 Unsupported(原因、位置)。计划只保留核对过的有序参数形状、返回形状和一份共享索引的引用。用现有 Named(void.class) 表示 void，协议处理 VOID，不调用 readValue/writeValue。参数列表防御性复制，类型图只引用可信本地 Class。签名、反射代表与桥接索引沿用 D1-02。原先的 PreparedService 包装和整数槽位无独立必要性。
+- **BeanIndex。** 每个目录只冻结一份 `Map<TypeShape, BeanAccess>`。只有准入的 Bean 需要条目。标量、枚举、数组、List/Set/Map 沿现有形状读取，枚举按声明类和 name 精确定位，数组按组件形状递归计算实际数组类。避免为所有种类复制 TypeTable。BeanAccess 内部保留已确认构造器、按名称有序的属性列表和名称到槽位的索引。属性含名称、已绑定 TypeShape 及读写访问器。对适配器提供只读槽位、构造、取值和赋值操作，避免泄漏可改变访问状态的反射对象。按完整形状查找，缺项为计划错误，不得从报文补建。§4 给出准备和递归处理。
+- **Operation。** 每次转换独占方向、固定 Limits、剩余值数、深度、编码祖先身份集合和停止检查入口 `void checkpoint()`。每个值、用户方法前后、分块写及交接前检查。客户端读取尝试预算与终止信号，提供者读取自己的关闭信号。发现终止即放弃产物，最终提交由调用协调者裁决。
+- **正常与错误分支。** 协议持有编码标识到已装配组件的对应关系，标识不由对端指定 Java 实现。P0 固定一种业务编码。错误体不能依赖目标方法存在，ErrorBody 只承载协议给出的受控字段，见 §5。协议层选分支、核验类别并结合执行阶段处理证据。适配器仅执行同编码有界读写，不反序列化 Throwable。具体错误映射待 D1-03。
+- **输入与输出。** 核心只提供当前业务段的限长输入和受限暂存流。适配器不得保留流、关闭底层连接或返回依赖 parser 的惰性对象。CodecFailure 含方向、原因和有限位置，诊断不携带原文。组件不能自行发送、重试、终止调用或绕过预算。
+- **替换边界。** 核心复查参数数量、根类型、响应分支及封存状态。适配器在遍历中执行深层约束和完整消费检查，不能把流被预读到末尾当成没有尾随根。EXT-01 依靠受信组件的共同测试与实现审查，外层不重读全部 getter。装配或执行失败禁止隐式回退，不在 P0 引入 SPI。
 
 ## 4. 从可信声明到计划
 
 ### 4.1 方法合并
 
-在引用准备和暴露准备时各执行一次。仅消费 ServiceMethod.views() 的上下文 TypeShape。canonicalView 用于本地调用代表，不赋予类型准入。先按 D1-02 的真实键分组，始终保持原参数顺序。每个参数槽与返回槽分别执行以下过程。
+在引用准备和暴露准备时各执行一次。仅消费 ServiceMethod.views() 的上下文 TypeShape。canonicalView 用于本地调用代表，不赋予类型准入。直接沿用 D1-02 按真实键形成的分组，始终保持原参数顺序。每个参数槽与返回槽分别执行以下过程。
 
 1. 将每个完整候选归一为包含实际 Class 身份、泛型实参、合法 owner 和数组层级的结构。只接受 §5 的种类。原始容器、Variable、Wildcard、Object 等不能独自生成计划，不按名称或上界补实参。
 2. 参数槽要求所有完整形状相等。对同擦除的原始 List/Set/Map 与唯一完整同类形状并存，建议采用完整形状，所有本地入口同样严格校验元素。单独 raw 仍拒绝。禁止拼出任何视图都没有的泛型形状。其余不完整参数视图不能证明一致时标为待决。
@@ -82,7 +80,8 @@ interface BodyCodec {
 - 扫描公共实例方法，忽略 Object.getClass、静态、桥接、合成方法。候选读方法为零参非 void 的 getX 或返回 primitive boolean 的 isX，写方法为单参 void setX。名称按 [JavaBeans decapitalize](https://docs.oracle.com/en/java/javase/21/docs/api/java.desktop/java/beans/Introspector.html#decapitalize(java.lang.String)) 处理，URL 保持大写。只认本地签名，不读取 BeanInfo 或序列化注解，不绕过访问权限。
 - 覆盖链保留最具体真实声明，同签名同形状的等价继承去重。读写两侧解析后形状必须相等。拒绝同名多个不同写法、双 getter 冲突、只读/只写、无属性、未配对的公开实例数据字段和不支持的属性。私有实现字段不直接读写，不能靠注解隐藏属性。选择严格配对的代价见 §9。
 - 对 `Child extends Parent<List<User>>`，从 Child 起按每条 generic superclass/interface 边构建 TypeVariable 身份到实际形状的环境。先用当前环境替换边上实参，再绑定下一层声明变量，到达访问器声明类时替换读写类型。数组、嵌套实参递归替换，冲突或残留变量失败。静态 owner 需与声明类匹配，非静态 owner 不能丢弃。只读本地类型信息，不从网络生成 Class 或 JavaType。
-- 类型图按完整形状建立索引。首次遇到一个 Bean 先分配占位 ID，再处理属性，相同形状回边引用原 ID，完整验证后才冻结。这样 Node.next 可为 Node，值是否循环由 §6 检查。对 `Grow<T> → Grow<List<T>>` 等持续变大的形状，用显式工作表和准备期限额中止，候选每服务最多 4096 个不同节点、每 Bean 256 个属性、单个泛型形状展开深度 64，替换过程中先计量再创建，同一准备过程额外限制为 65536 次形状节点访问，按工作表出队及替换实参前分别扣减，防止实参重复嵌套导致指数展开。超过本地元数据预算报准备资源错误，不能改成 Object。限值需补测后确认。
+- 准备时用局部工作表和完整形状去重。先以显式栈校验形状展开深度和工作量，再做结构哈希、比较及索引。首次遇到 Bean 标记为待检查，把属性形状加入工作表，同一形状只展开一次。属性以 TypeShape 回指，运行时从冻结索引解析。直到可达形状全部通过才发布 Ready。若有不支持的属性，沿准备期反向依赖将失败传至所有引用该形状的方法，循环内使用已标记集合停止传播。只冻结成功方法可达的 BeanAccess。这样 Node.next 可为 Node，值是否循环由 §6 检查。
+- **准备期预算。** 对 `Grow<T> → Grow<List<T>>` 等持续变大的形状，用显式工作表和准备期限额中止，候选每服务最多 4096 个不同节点、每 Bean 256 个属性、单个泛型形状展开深度 64，替换过程中先计量再创建，同一准备过程额外限制为 65536 次形状节点访问，按工作表出队及替换实参前分别扣减，防止实参重复嵌套导致指数展开。超过本地元数据预算报准备资源错误，不能改成 Object。限值需补测后确认。
 
 ## 5. P0 候选消息体与类型规则
 
@@ -133,7 +132,7 @@ JSON 使用 UTF-8、无 BOM、单根且读到 EOF，允许 JSON 空白，不启�
 
 ### 6.2 并发、时间与真实归属
 
-一个运行实例在初始化时构造只读工厂和计划表，安全发布后允许多线程使用。每次调用独享流、parser/generator、计数与对象暂存。工作线程在有界执行资源上运行，不持有目录、生命周期或尝试锁调用 getter、构造器、setter 或扩展。入队前在同一接纳临界区检查运行状态、任务数量和可用字节，全部成功才登记责任。投递失败回滚已取得的责任。拒绝不转到 IO 线程。队列取消与工作者领取以同一任务状态从 QUEUED 互斥转到 CANCELLED 或 RUNNING，只有胜者释放或继续持有。
+运行实例初始化时构造只读工厂，暴露或引用准备时按目录构建计划，安全发布后允许多线程使用。每次调用独享流、parser/generator、计数与对象暂存。工作线程在有界执行资源上运行，不持有目录、生命周期或尝试锁调用 getter、构造器、setter 或扩展。入队前在同一接纳临界区检查运行状态、任务数量和可用字节，全部成功才登记责任。投递失败回滚已取得的责任。拒绝不转到 IO 线程。队列取消与工作者领取以同一任务状态从 QUEUED 互斥转到 CANCELLED 或 RUNNING，只有胜者释放或继续持有。
 
 | 所有者 | 责任转移或释放时点 |
 |---|---|
@@ -180,7 +179,8 @@ P1 才引入至少两种编码和 SPI。引用或客户端缺省选择，编码�
 
 | 需要决策 | 推荐及影响 | 备选与代价 |
 |---|---|---|
-| 实现路径 | Jackson Core 流式处理 + 本地计划，统一保护，需维护有限属性与集合适配 | Databind 专用模块，须同样证明每个嵌套值、getter 次数和分配顺序 |
+| 实现路径 | Jackson Core 流式处理 + TypeShape、轻量 MethodPlan 和 DTO 属性索引。统一保护，需维护有限属性与集合适配 | Databind 专用模块，须同样证明每个嵌套值、getter 次数和分配顺序 |
+| 计划表示 | 方法关联复用同一目录的 ServiceMethod，DTO 按完整形状索引，其余不建整数类型表 | 若结构哈希成本影响已确认场景，验证局部整数表。方法之外的受控错误体需同编码独立入口，待 D1-03 核对 |
 | DTO 与子类 | 采用 §4.2 的 JavaBean 约定，支持可完全解析的继承属性与泛型，任何实际 DTO 子类先拒绝。公开字段独用、record、只读属性、以子类代理表示同数据的场景受影响 | 允许字段绑定或证明无新增状态的子类，需定义冲突和完整性。若超出 P0 范围先变更需求 |
 | 数值与字符串 | 有限浮点用 Java 21 规范文本，拒绝 NaN/±Infinity。字符用码元，Map 用交替数组，键须非 null | 特殊浮点可用显式标签或原始位，须决定 NaN 负载。对象式 Map 更直观，但需先解决孤立代理键。若允许 null 键须另定键合同 |
 | 多视图与集合 | 唯一完整声明约束 raw 别名，返回选可证明最窄类型，按方法拒绝不支持项。集合恢复按接口语义 | 整个接口提前失败会影响其余合法方法。对声明为具体集合类、含通配符的宽返回与完整窄返回并存等情况，需要样例确定恢复范围，不能直接排除合法业务方法 |
