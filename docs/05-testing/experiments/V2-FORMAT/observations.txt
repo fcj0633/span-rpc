@@ -1,0 +1,47 @@
+JSON n=1 bytes=26 hex=7b226964223a313030312c226e616d65223a22416c696365227d
+JSON n=1000 bytes=29891
+CBOR n=1 bytes=18 hex=a26269641903e9646e616d6565416c696365
+CBOR n=1000 bytes=20893
+FIELD n=1 bytes=7 hex=d20f416c6963e5
+FIELD n=1000 bytes=9894
+BEAN n=1 bytes=8 hex=01d20f416c6963e5
+BEAN n=1000 bytes=10894
+JSON bounds OK listBytes=120 trunc=JsonEOFException tail=JsonParseException limit=IOException exact=accepted short=IOException surrogate=accepted
+JSON nested Map<String,List<User>> bytes=64
+JSON blob array=14945
+JSON blob base64=5466
+JSON numbers=[bits, bits, bits, VALUE_STRING, VALUE_STRING, VALUE_STRING]
+JSON renamed=IOException
+JSON depth32 OK read33=StreamConstraintsException write33=StreamConstraintsException
+JSON worker-local 4x100 pairs OK
+CBOR bounds OK listBytes=61 trunc=JsonEOFException tail=IOException limit=IOException exact=accepted short=IOException surrogate=JsonGenerationException
+CBOR nested Map<String,List<User>> bytes=39
+CBOR blob array=7427
+CBOR blob native=4099
+CBOR numbers=[bits, bits, bits, bits, bits, bits]
+CBOR renamed=IOException
+CBOR depth32 OK read33=StreamConstraintsException write33=StreamConstraintsException
+CBOR worker-local 4x100 pairs OK
+FIELD bounds OK listBytes=41 trunc=KryoBufferUnderflowException tail=IOException limit=IOException exact=accepted short=KryoBufferOverflowException surrogate=accepted
+FIELD nested Map<String,List<User>> bytes=35
+FIELD blob native=4098
+FIELD numbers=[bits, bits, bits, bits, bits, NaN-changed]
+FIELD role-as-name=admin internalFieldRestored=true gets=0 sets=0
+FIELD listLimit=IOException constructed=2 wrongDeclaredType=IOException constructed=2
+FIELD customList=KryoException constructed=0 then valid=1
+FIELD lengthOnly requested=33 then=KryoBufferUnderflowException cycle=KryoException
+FIELD worker-local 4x100 pairs OK
+BEAN bounds OK listBytes=44 trunc=KryoBufferUnderflowException tail=IOException limit=IOException exact=accepted short=KryoBufferOverflowException surrogate=accepted
+BEAN nested Map<String,List<User>> bytes=36
+BEAN blob native=4098
+BEAN numbers=[bits, bits, bits, bits, bits, NaN-changed]
+BEAN role-as-name=admin internalFieldRestored=false gets=1 sets=1
+BEAN listLimit=IOException constructed=2 wrongDeclaredType=IOException constructed=2
+BEAN customList=KryoException constructed=0 then valid=1
+BEAN lengthOnly requested=33 then=KryoBufferUnderflowException cycle=KryoException
+BEAN worker-local 4x100 pairs OK
+JSON databind batch=29891 missingId=0 internalFieldRestored=false gets=1 sets=1
+CBOR databind batch=21893 missingId=0 internalFieldRestored=false gets=1 sets=1
+JSON UTF-8 strict=accepted byteParser=accepted
+JSON UTF-16 strict=MalformedInputException byteParser=accepted
+CBOR mixed key names=[1, 1]
