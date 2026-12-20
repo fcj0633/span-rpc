@@ -67,7 +67,7 @@ public final class CatalogProbe {
         Plan local(Method m) { return plans.get(catalog.resolveLocal(m).orElseThrow()); }
         Plan remote(MethodSignature key) { return plans.get(catalog.find(key).orElseThrow()); }
     }
-    static Side side() throws Exception {
+    static Side side(boolean useInheritanceProbe) throws Exception {
         var catalog = MethodCatalog.inspect(Demo.class);
         var pending = new ArrayDeque<TypeShape>();
         for (var m : catalog.entries().values()) {
@@ -78,13 +78,14 @@ public final class CatalogProbe {
             pending.add(view.returnType());
         }
         var index = new HashMap<TypeShape, Access>();
+        var preparationBudget = new InheritanceProbe.Budget(64, 65536);
         while (!pending.isEmpty()) {
             var t = pending.remove();
             if (t instanceof TypeShape.Array a) pending.add(a.component());
             else if (t instanceof Parameterized p && p.rawClass() == List.class) pending.add(p.arguments().getFirst());
             else if (t instanceof Parameterized p && (p.rawClass() == Cell.class || p.rawClass() == Batch.class)) {
                 if (index.containsKey(t)) continue;
-                var bean = access(p);
+                var bean = useInheritanceProbe ? InheritanceProbe.inspect(p, preparationBudget, false) : access(p);
                 index.put(t, bean);
                 for (var s : bean.slots()) pending.add(s.type());
             } else check(t.equals(new Named(Long.class)) || t.equals(new Named(String.class)), "fixture leaf");
@@ -305,8 +306,10 @@ public final class CatalogProbe {
     }
     public static void main(String[] args) throws Throwable {
         check(Runtime.version().feature() == 21 && JSON.version().toString().equals("2.21.10"), "version");
-        var client = side();
-        var server = side();
+        boolean useInheritanceProbe = args.length == 1 && args[0].equals("inheritance");
+        var client = side(useInheritanceProbe);
+        var server = side(useInheritanceProbe);
+        if (useInheritanceProbe) System.out.println("T using H accessor discovery and binding");
         trace("");
         var text = client.local(Demo.class.getMethod("text", Cell.class));
         var number = client.local(Demo.class.getMethod("number", Cell.class));

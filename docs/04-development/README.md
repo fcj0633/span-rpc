@@ -70,7 +70,7 @@ flowchart TD
 | D1-01 | 已完成 | [六项局部验收通过](tasks/D1-01-服务身份与方法描述.md#7-实施记录)，覆盖身份、签名和单方法描述 |
 | D1-02 | 已完成 | [SVC-A01～SVC-A07 全部通过](tasks/D1-02-可信方法目录与声明类型.md#4-实施记录)，覆盖本地目录、泛型解析、桥接映射和绑定准备 |
 | D1-03~05 | 待实施 | 依各自设计、任务和技术证据前置 |
-| D1-V2 | 进行中 | [总体路线](../03-design/06A-序列化总体技术路线评审.md)已确认，[格式专项](../03-design/06C-序列化格式与对象映射专项评审.md)后已制定[验证计划](tasks/D1-V2-序列化验证.md#11-格式评审后的验证计划)，[单视图 DTO 贯通实验](../05-testing/experiments/serialization/dto-property-binding/README.md#5-t--从方法目录到嵌套对象)局部通过，细则待评审 |
+| D1-V2 | 进行中 | [总体路线](../03-design/06A-序列化总体技术路线评审.md)已确认，[格式专项](../03-design/06C-序列化格式与对象映射专项评审.md)后已制定[验证计划](tasks/D1-V2-序列化验证.md#11-格式评审后的验证计划)，[单视图 DTO 贯通实验](../05-testing/experiments/serialization/dto-property-binding/README.md#5-t--从方法目录到嵌套对象)局部通过，继承属性及递归类型 [H/R 组](../05-testing/experiments/serialization/dto-property-binding/README.md#6-h--继承泛型及桥接) 已补证，细则待评审 |
 | D1.5-G1~G3 | 待验证 | 依各自基础模型及运行环境 |
 | D2~D8 | 规划 | 按阶段细化 |
 
