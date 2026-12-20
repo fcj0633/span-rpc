@@ -1,10 +1,24 @@
-# V2-01：TypeShape 与 Jackson 类型适配机制研究
+# TypeShape 与 Jackson 类型适配实验
+
+**实验编号** V2-01
+
+**关联任务与设计** [D1-V2 序列化验证](../../../../04-development/tasks/D1-V2-序列化验证.md) · [RPC 协议与序列化设计](../../../../03-design/06-RPC协议与序列化设计.md)
+
+验证可信 Java 声明到 Jackson JavaType 的适配能力，重点核对泛型、数组和内部类声明。
+
+反射探针已执行，原 5 项 JUnit 测试补跑通过，类型准入和对象绑定仍需结合后续研究。
+
+| 文件 | 用途 |
+|---|---|
+| [ReflectionProbe.java](ReflectionProbe.java) | 用 JDK 反射验证泛型声明及 owner 差异 |
+| [pom.xml](pom.xml) | 固定实验依赖，并编译实际 core 源码 |
+| [src/test/java/edu/swu/fcj/spanrpc/experiment/v2/TypeAdapterProbeTest.java](src/test/java/edu/swu/fcj/spanrpc/experiment/v2/TypeAdapterProbeTest.java) | Jackson 类型适配、泛型数组、子类字段丢失等 JUnit 用例 |
 
 日期：2026-12-14；基线 [5390fdc](https://github.com/fcj0633/span-rpc/commit/5390fdcd1ab809a5a0c3eb4942a07d3c040633fd)、Java 21、需求 1.10。状态：源码/规范研究完成；JDK 反射反例已实测；Jackson 转换实验已在后续环境补跑，5 项通过（见 §9）。本任务只研究可信类型到实际编码器类型的连接，不是 V2 全部验证，不修改生产代码或依赖。
 
 ## 1. 问题与现有工程
 
-[RPC-04 数据类型合同](../../../01-requirements/functional/02-远程方法调用.md)要求以明确声明恢复数据、禁止静默丢失/截断和外部任意类加载。现有 MethodCatalog 先建立真实擦除键与本地 Method 索引；ServiceMethod 保留 canonicalView 与全部 views；DeclarationView 提供解析后的 parameterTypes/returnType。TypeShape 是五种结构：Named、Parameterized（rawClass、owner、arguments）、Array、Variable、Wildcard。InterfaceTypeResolver 已沿接口继承边按 TypeVariable 身份绑定，保留未绑定变量。不得再次从原始 Method 的 Class 或 Type 重新猜测根接口的泛型。
+[RPC-04 数据类型合同](../../../../01-requirements/functional/02-远程方法调用.md)要求以明确声明恢复数据、禁止静默丢失/截断和外部任意类加载。现有 MethodCatalog 先建立真实擦除键与本地 Method 索引；ServiceMethod 保留 canonicalView 与全部 views；DeclarationView 提供解析后的 parameterTypes/returnType。TypeShape 是五种结构：Named、Parameterized（rawClass、owner、arguments）、Array、Variable、Wildcard。InterfaceTypeResolver 已沿接口继承边按 TypeVariable 身份绑定，保留未绑定变量。不得再次从原始 Method 的 Class 或 Type 重新猜测根接口的泛型。
 
 例：Base<T>.find() 返回 Map<String,List<T[]>>，UserService extends Base<User>。Method.getReturnType() 只给 Map，getGenericReturnType() 仍有 T；现有目录给出 Map<String,List<User[]>> 的结构。它应成为适配输入，不传递到网络。方法签名仍用擦除名定位，类型计划只用于数据恢复。
 
@@ -42,12 +56,13 @@ List<User>[] 的数组 Class 仅保留 List[]，元素 User 丢失。应先构�
 
 ## 4. 实际 JDK 反射实验
 
-本轮在 Linux 容器 OpenJDK 21.0.12.1 下运行独立 ReflectionProbe（源码见本目录）。
+本轮在 Linux 容器 OpenJDK 21.0.12.1 下运行独立 ReflectionProbe（源码见本目录）。迁移后的命令使用 target/reflection，PowerShell 中可用 `New-Item -ItemType Directory -Force -Path target/reflection` 创建该目录。
 
 ```bash
-cd docs/05-testing/experiments/V2-01
-javac --release 21 -d /tmp/spanrpc-v2-01 ReflectionProbe.java
-java -cp /tmp/spanrpc-v2-01 ReflectionProbe
+cd docs/05-testing/experiments/serialization/jackson-type-adaptation
+mkdir -p target/reflection
+javac --release 21 -d target/reflection ReflectionProbe.java
+java -cp target/reflection ReflectionProbe
 ```
 
 实际退出码 0，关键输出：
@@ -89,8 +104,8 @@ D 全部自写对象绑定：复杂度高，仅在 V2-04 证明库保护能力�
 ```bash
 java -version
 mvn -version
-mvn -f docs/05-testing/experiments/V2-01/pom.xml clean test
-mvn -f docs/05-testing/experiments/V2-01/pom.xml dependency:tree
+mvn -f docs/05-testing/experiments/serialization/jackson-type-adaptation/pom.xml clean test
+mvn -f docs/05-testing/experiments/serialization/jackson-type-adaptation/pom.xml dependency:tree
 ```
 
 | 实验 | 判据 | 状态 |
@@ -117,6 +132,6 @@ mvn -f docs/05-testing/experiments/V2-01/pom.xml dependency:tree
 
 ## 9. 2026-12-14 补跑
 
-在 Windows 11、Oracle JDK 21.0.10、Maven 3.9.14 复用原 POM 和测试源码，运行 `mvn -B -ntp -f docs/05-testing/experiments/V2-01/pom.xml clean test org.apache.maven.plugins:maven-dependency-plugin:3.8.1:tree`。实际 core/databind 2.21.10、annotations 2.21、JUnit Jupiter 5.13.4。BUILD SUCCESS，5 tests，0 failures/errors/skipped。A01～A04 符合上表，A05 观测到动态结果含 permission，按声明类写出只含 id、name，验证了字段丢失风险。原环境阻塞解除。
+在 Windows 11、Oracle JDK 21.0.10、Maven 3.9.14 复用原 POM 和测试源码，运行 `mvn -B -ntp -f docs/05-testing/experiments/serialization/jackson-type-adaptation/pom.xml clean test org.apache.maven.plugins:maven-dependency-plugin:3.8.1:tree`。实际 core/databind 2.21.10、annotations 2.21、JUnit Jupiter 5.13.4。BUILD SUCCESS，5 tests，0 failures/errors/skipped。A01～A04 符合上表，A05 观测到动态结果含 permission，按声明类写出只含 id、name，验证了字段丢失风险。原环境阻塞解除。
 
-结合[后续同版本对照实验](../D1-V2/README.md)，保留本研究的可信类型准入与递归绑定结论。普通 Reader/Writer 不单独承担 RPC 类型及过程保护，[06 设计 §2](../../../03-design/06-RPC协议与序列化设计.md)改为推荐中立计划驱动流式读写，待确认。
+结合[后续同版本对照实验](../json-type-contract-and-limits/README.md)，保留本研究的可信类型准入与递归绑定结论。普通 Reader/Writer 不单独承担 RPC 类型及过程保护，[06 设计 §2](../../../../03-design/06-RPC协议与序列化设计.md)改为推荐中立计划驱动流式读写，待确认。

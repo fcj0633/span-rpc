@@ -1,6 +1,24 @@
-# V2-FORMAT 格式和对象映射对照实验
+# 序列化格式与对象映射对照实验
 
-2026-12-19，基线 [757ab75](https://github.com/fcj0633/span-rpc/commit/757ab758a53d1bf1207c121a6d74c39051979ed0)。[专项评审](../../../03-design/06C-序列化格式与对象映射专项评审.md)解释取舍，[任务 §9](../../../04-development/tasks/D1-V2-序列化验证.md)记录输入和测量计划。所有数据均为固定测试样例，未接入生产工程。比较候选实现的局部行为，不作为 ACC 或 PERF-05 通过证据。
+**实验编号** V2-FORMAT
+
+**关联任务与设计** [D1-V2 序列化验证](../../../../04-development/tasks/D1-V2-序列化验证.md) · [格式与对象映射专项评审](../../../../03-design/06C-序列化格式与对象映射专项评审.md)
+
+比较 Jackson JSON、CBOR、Kryo 的格式表示、绑定策略、资源保护差异与局部性能。
+
+专项研究与固定样例基准已完成，等价保护、实际 RPC 和第二种编码的完整合同仍待验证。
+
+| 文件 | 用途 |
+|---|---|
+| [Comparisons.java](Comparisons.java) | 格式与绑定行为对照、边界和并发探针 |
+| [FormatBench.java](FormatBench.java) | JMH 编码与解码基准 |
+| [ReadControl.java](ReadControl.java) | JMH 输入路径及 Databind 对照 |
+| [measurements.csv](measurements.csv) | 历史 JMH 测量数据 |
+| [observations.txt](observations.txt) | 历史功能观察输出 |
+| [pom.xml](pom.xml) | 独立实验及 JMH 依赖 |
+| [run.ps1](run.ps1) | 运行功能检查，可选 JMH 测量 |
+
+2026-12-19，基线 [757ab75](https://github.com/fcj0633/span-rpc/commit/757ab758a53d1bf1207c121a6d74c39051979ed0)。[专项评审](../../../../03-design/06C-序列化格式与对象映射专项评审.md)解释取舍，[任务 §9](../../../../04-development/tasks/D1-V2-序列化验证.md)记录输入和测量计划。所有数据均为固定测试样例，未接入生产工程。比较候选实现的局部行为，不作为 ACC 或 PERF-05 通过证据。
 
 ## 1. 复现条件
 
@@ -9,8 +27,8 @@ Windows 11 amd64，Intel Core i5-13500HX（20 个逻辑处理器），Oracle JDK
 在仓库根执行以下任一命令，第一次需访问 Maven 仓库或已有缓存。
 
 ```powershell
-& ./docs/05-testing/experiments/V2-FORMAT/run.ps1
-& ./docs/05-testing/experiments/V2-FORMAT/run.ps1 -Benchmark
+& ./docs/05-testing/experiments/serialization/format-and-mapping-comparison/run.ps1
+& ./docs/05-testing/experiments/serialization/format-and-mapping-comparison/run.ps1 -Benchmark
 ```
 
 [脚本](run.ps1)第一种运行测试向量，第二种先做相同检查再跑两组 JMH。javac --release 21，功能测试 -Xmx128m。每个 JMH 参数组合单线程、2 个独立 HotSpot JVM、-Xms256m -Xmx256m，每个 JVM 预热 4 × 300 ms、测量 5 × 300 ms，AverageTime，GC profiler，返回结果防止死代码消除。首次开发时 Comparisons 误读私有字段和漏引 CBORFactory，改用 getter 并补 import 后编译通过。先分别执行基准及追加对照、再汇总脚本，已复跑默认检查和核对 JMH 注册项。重编译时出现同名基准条目覆盖提示，注册列表仍为 encode、decode、read 三项。

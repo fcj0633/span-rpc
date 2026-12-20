@@ -65,12 +65,12 @@ flowchart TD
 | DESIGN-D0 | 设计完成 | [工程结构与开发规范](../03-design/01-工程结构与开发规范.md) |
 | TASK-D0-01 | 文档完成 | [工程初始化任务](tasks/D0-01-工程初始化.md) |
 | D0-01 | 已完成 | [D0-A01～D0-A06 全部通过](tasks/D0-01-工程初始化.md#7-实施记录)，仅验证工程骨架 |
-| DESIGN-D1-SVC | D1-01 和 D1-02 已实现 | [服务身份与方法模型](../03-design/02-服务身份与方法模型.md)，[SVC-REFLECT-01](../05-testing/experiments/SVC-REFLECT-01/README.md)，V2 独立待证 |
+| DESIGN-D1-SVC | D1-01 和 D1-02 已实现 | [服务身份与方法模型](../03-design/02-服务身份与方法模型.md)，[SVC-REFLECT-01](../05-testing/experiments/service-model/method-catalog-reflection/README.md)，V2 独立待证 |
 | TASK-D1-01 | 文档完成 | [D1-01实施任务](tasks/D1-01-服务身份与方法描述.md) |
 | D1-01 | 已完成 | [六项局部验收通过](tasks/D1-01-服务身份与方法描述.md#7-实施记录)，覆盖身份、签名和单方法描述 |
 | D1-02 | 已完成 | [SVC-A01～SVC-A07 全部通过](tasks/D1-02-可信方法目录与声明类型.md#4-实施记录)，覆盖本地目录、泛型解析、桥接映射和绑定准备 |
 | D1-03~05 | 待实施 | 依各自设计、任务和技术证据前置 |
-| D1-V2 | 进行中 | [总体路线](../03-design/06A-序列化总体技术路线评审.md)已确认，[格式专项](../03-design/06C-序列化格式与对象映射专项评审.md)后已制定[验证计划](tasks/D1-V2-序列化验证.md#11-格式评审后的验证计划)，[单视图 DTO 贯通实验](../05-testing/experiments/V2-02/README.md#5-t--从方法目录到嵌套对象)局部通过，细则待评审 |
+| D1-V2 | 进行中 | [总体路线](../03-design/06A-序列化总体技术路线评审.md)已确认，[格式专项](../03-design/06C-序列化格式与对象映射专项评审.md)后已制定[验证计划](tasks/D1-V2-序列化验证.md#11-格式评审后的验证计划)，[单视图 DTO 贯通实验](../05-testing/experiments/serialization/dto-property-binding/README.md#5-t--从方法目录到嵌套对象)局部通过，细则待评审 |
 | D1.5-G1~G3 | 待验证 | 依各自基础模型及运行环境 |
 | D2~D8 | 规划 | 按阶段细化 |
 

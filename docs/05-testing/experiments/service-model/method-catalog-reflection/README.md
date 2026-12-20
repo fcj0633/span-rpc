@@ -1,4 +1,22 @@
-# SVC-REFLECT-01 Java 21 服务方法目录机制研究与实验
+# Java 21 服务方法目录反射实验
+
+**实验编号** SVC-REFLECT-01
+
+**关联任务与设计** [D1-02 可信方法目录与声明类型](../../../../04-development/tasks/D1-02-可信方法目录与声明类型.md) · [服务身份与方法模型](../../../../03-design/02-服务身份与方法模型.md)
+
+确认公开方法发现、继承及泛型绑定、桥接归一与反射访问行为，为可信方法目录提供依据。
+
+历史反射实验已完成，适用边界见第 4 节。
+
+| 文件 | 用途 |
+|---|---|
+| [probe/Fixtures.java](probe/Fixtures.java) | 接口继承、泛型和方法访问实验所用类型 |
+| [consumer/Probe.java](consumer/Probe.java) | 公开成员、代理分派及访问行为 |
+| [consumer/Extra.java](consumer/Extra.java) | 补充继承、泛型和同键视图样例 |
+| [consumer/BridgeExtra.java](consumer/BridgeExtra.java) | 多层继承的桥接入口 |
+| [consumer/ResolutionProbe.java](consumer/ResolutionProbe.java) | 声明类型解析和桥接目标匹配 |
+| [consumer/GenericBridge.java](consumer/GenericBridge.java) | 泛型方法覆盖与擦除匹配反例 |
+| [consumer/OverrideProbe.java](consumer/OverrideProbe.java) | 补充验证覆盖及桥接匹配 |
 
 日期：2026-12-13。输入[D1-01 6aa5bb4](https://github.com/fcj0633/span-rpc/commit/6aa5bb49b6113ddd0986f7e8a64f401e698e0592)。问题：当前详细设计留下有效成员、桥接、协变返回、继承泛型、访问能力不确定性，需要先确定机制。独立实验，不依赖SpanRPC生产类、Maven、JSON库或网络；不属于V2完整类型恢复或ACC验收。
 
@@ -14,19 +32,20 @@
 
 ## 2. 环境与复现
 
-实际运行于Linux容器，OpenJDK 21.0.12.1（javac 21.0.12.1，2026-08-18发行构建），普通classpath。以下源码与实际实验一致；命令从本目录执行，out仅为临时产物，不提交。
+实际运行于Linux容器，OpenJDK 21.0.12.1（javac 21.0.12.1，2026-08-18发行构建），普通classpath。以下源码与实际实验一致。命令从本目录执行，迁移后的构建输出放在 target/classes。在 PowerShell 中可用 `New-Item -ItemType Directory -Force -Path target/classes` 创建目录，后续 javac 和 java 命令相同。
 
 ```bash
 java -version
 javac -version
-javac --release 21 -d out probe/Fixtures.java consumer/Probe.java
-java -cp out consumer.Probe
-javac --release 21 -d out consumer/Extra.java
-java -cp out consumer.Extra
-javac --release 21 -d out consumer/BridgeExtra.java
-java -cp out consumer.BridgeExtra
-javac --release 21 -cp out -d out consumer/ResolutionProbe.java
-java -cp out consumer.ResolutionProbe
+mkdir -p target/classes
+javac --release 21 -d target/classes probe/Fixtures.java consumer/Probe.java
+java -cp target/classes consumer.Probe
+javac --release 21 -d target/classes consumer/Extra.java
+java -cp target/classes consumer.Extra
+javac --release 21 -d target/classes consumer/BridgeExtra.java
+java -cp target/classes consumer.BridgeExtra
+javac --release 21 -cp target/classes -d target/classes consumer/ResolutionProbe.java
+java -cp target/classes consumer.ResolutionProbe
 ```
 
 实际所有javac及java命令均正常完成；ResolutionProbe的桥接唯一候选断言均未触发。该原型用字符串表示形状，只用于验证问题和最小匹配思路；生产设计使用TypeShape结构相等，不能复制字符串匹配代码当生产实现。以下选录实际输出与分析，不声称是完整日志或测试覆盖率。
@@ -87,7 +106,7 @@ L bridge=get[] targets=[get[]/String default=false]
 
 ## 4. 设计取舍与证据边界
 
-采用真实擦除签名索引与独立本地Method映射，保留真实不同擦除键；同键选择最具体返回并保留各声明视图；通过接口继承上下文绑定TypeVariable，桥接匹配基于可信原始声明与精确解析形状，非远程输入。普通default始终不能作为业务目标。访问准备仅针对已授权真实方法。正式算法与类接口见[02详细设计](../../../03-design/02-服务身份与方法模型.md)，实施见[D1-02任务](../../../04-development/tasks/D1-02-可信方法目录与声明类型.md)。
+采用真实擦除签名索引与独立本地Method映射，保留真实不同擦除键；同键选择最具体返回并保留各声明视图；通过接口继承上下文绑定TypeVariable，桥接匹配基于可信原始声明与精确解析形状，非远程输入。普通default始终不能作为业务目标。访问准备仅针对已授权真实方法。正式算法与类接口见[02详细设计](../../../../03-design/02-服务身份与方法模型.md)，实施见[D1-02任务](../../../../04-development/tasks/D1-02-可信方法目录与声明类型.md)。
 
 局限：这是Java21规范+具体javac/Proxy行为及最小解析/桥接原型的验证，不是生产目录完整实现、全部编译器/字节码情况证明或JVM版本兼容承诺。尚未运行生产D1-02测试、V2序列化、网络或并发验证。复杂合法继承若出现反例，必须先修正设计，不默认拒绝受正式需求支持的方法。V2必须进一步验证全部类型视图、数值/DTO/结构保护，D5需验证原生Proxy适用限制；不扩大或缩小正式功能。
 
@@ -104,10 +123,10 @@ L bridge=get[] targets=[get[]/String default=false]
 真实执行（同一环境）：
 
 ```bash
-javac --release 21 -cp out -d out consumer/GenericBridge.java
-java -cp out consumer.GenericBridge
-javac --release 21 -cp out -d out consumer/OverrideProbe.java
-java -cp out consumer.OverrideProbe
+javac --release 21 -cp target/classes -d target/classes consumer/GenericBridge.java
+java -cp target/classes consumer.GenericBridge
+javac --release 21 -cp target/classes -d target/classes consumer/OverrideProbe.java
+java -cp target/classes consumer.OverrideProbe
 ```
 
 前一个实验的旧匹配失败已确认；后一个实验对新旧共七个桥接入口匹配均得到一个真实候选，断言通过。实际输出：

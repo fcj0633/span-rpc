@@ -27,9 +27,9 @@
 | [Gson 2.13.2 JsonReader](https://github.com/google/gson/blob/gson-parent-2.13.2/gson/src/main/java/com/google/gson/stream/JsonReader.java) | 流式读取，可限制嵌套。nextLong 有从双精度转换的分支 | 备选。仍需按原始数字文本校验、额外证明字符串、名称、数字和写端限制。本轮未跑 Gson 对照，不作速度、内存排名 |
 | [Jackson 2.21 维护线](https://github.com/FasterXML/jackson/wiki/Jackson-Release-2.21)、[读取约束](https://github.com/FasterXML/jackson-core/blob/jackson-core-2.21.10/src/main/java/com/fasterxml/jackson/core/StreamReadConstraints.java#L141-L245)、[UTF-8 输出](https://github.com/FasterXML/jackson-core/blob/jackson-core-2.21.10/src/main/java/com/fasterxml/jackson/core/json/UTF8JsonGenerator.java) | 有读写深度、读字符串/名称/数字等保护，部分检查按缓冲增长触发，生成器会缓存输出 | 首选。显式校验业务边界，在生成器之外再限制实际字节，关闭成功后才能移交 |
 
-[V2-01](../05-testing/experiments/V2-01/README.md)证明了从 TypeShape 到 Jackson JavaType 的递归转换可行，尤其是泛型数组。这解决了“生成哪类对象”。[补充实验 A～C](../05-testing/experiments/D1-V2/README.md)还发现直接绑定会留下缺属性默认值、吞并 Set 重复项、在外层检查前构造全部对象，按父类写出会漏掉子类属性。先手工读取属性校验，再交给 Writer 可能二次访问 getter，两次内容可以不同。
+[V2-01](../05-testing/experiments/serialization/jackson-type-adaptation/README.md)证明了从 TypeShape 到 Jackson JavaType 的递归转换可行，尤其是泛型数组。这解决了“生成哪类对象”。[补充实验 A～C](../05-testing/experiments/serialization/json-type-contract-and-limits/README.md)还发现直接绑定会留下缺属性默认值、吞并 Set 重复项、在外层检查前构造全部对象，按父类写出会漏掉子类属性。先手工读取属性校验，再交给 Writer 可能二次访问 getter，两次内容可以不同。
 
-以下为最初三类考虑。[路线评审 §3](06A-序列化总体技术路线评审.md)进一步区分逐项绑定、预检和定制模块。新增[对照实测](../05-testing/experiments/D1-V2/路线评审对照.md)表明直接 Writer 对样例只取值一次，逐项 Reader 可以在构造第二个外层对象前拒绝，但外层限制不能自动覆盖嵌套属性。
+以下为最初三类考虑。[路线评审 §3](06A-序列化总体技术路线评审.md)进一步区分逐项绑定、预检和定制模块。新增[对照实测](../05-testing/experiments/serialization/json-type-contract-and-limits/路线评审对照.md)表明直接 Writer 对样例只取值一次，逐项 Reader 可以在构造第二个外层对象前拒绝，但外层限制不能自动覆盖嵌套属性。
 
 1. 普通 ObjectReader/Writer 加开关。开发量小，以上反例已排除直接使用。
 2. 先流式验证整段再交给 Databind，或定制每类序列化器。前者多一次解析，需证明验证和绑定对每个 token 理解一致，写端仍有二次取值风险。后者能做单次遍历，但需同时管理 Jackson 扩展和中立合同。若后续已有大量自定义绑定需求，可再评估。
@@ -75,7 +75,7 @@ interface BodyCodec {
 
 ### 4.2 JavaBean 最低约定
 
-适用 [06B 普通 DTO 专项](06B-普通DTO与属性绑定设计.md)。候选以公共具体类、公开无参构造和成对读写属性为基础。完整形状、构造权限、名称冲突、属性闭包和实际值分别检查。属性解析以 06B §4 为准。桥接方法先作为证据核验，不直接作为属性，也不能一律过滤。[V2-02 P 组](../05-testing/experiments/V2-02/README.md)证明直接过滤可能漏掉继承属性。公开实例字段、读写冲突、注解影响和子类处理等边界见 06B §8，等待负责人确认。
+适用 [06B 普通 DTO 专项](06B-普通DTO与属性绑定设计.md)。候选以公共具体类、公开无参构造和成对读写属性为基础。完整形状、构造权限、名称冲突、属性闭包和实际值分别检查。属性解析以 06B §4 为准。桥接方法先作为证据核验，不直接作为属性，也不能一律过滤。[V2-02 P 组](../05-testing/experiments/serialization/dto-property-binding/README.md)证明直接过滤可能漏掉继承属性。公开实例字段、读写冲突、注解影响和子类处理等边界见 06B §8，等待负责人确认。
 - 准备时用局部工作表和完整形状去重。先以显式栈校验形状展开深度和工作量，再做结构哈希、比较及索引。首次遇到 Bean 标记为待检查，把属性形状加入工作表，同一形状只展开一次。属性以 TypeShape 回指，运行时从冻结索引解析。直到可达形状全部通过才发布 Ready。若有不支持的属性，沿准备期反向依赖将失败传至所有引用该形状的方法，循环内使用已标记集合停止传播。只冻结成功方法可达的 BeanAccess。这样 Node.next 可为 Node，值是否循环由 §6 检查。
 - **准备期预算。** 对 `Grow<T> → Grow<List<T>>` 等持续变大的形状，用显式工作表和准备期限额中止，候选每服务最多 4096 个不同节点、每 Bean 256 个属性、单个泛型形状展开深度 64，替换过程中先计量再创建，同一准备过程额外限制为 65536 次形状节点访问，按工作表出队及替换实参前分别扣减，防止实参重复嵌套导致指数展开。超过本地元数据预算报准备资源错误，不能改成 Object。限值需补测后确认。
 
@@ -95,7 +95,7 @@ interface BodyCodec {
 
 例如 4096 项的非空 byte[] 即使表示为一个字符串或一段二进制，仍占一层数组、4096 个元素、4097 个值。嵌在请求向量内再加一层和一个值。紧凑表示必须在大额恢复前确定或逐段限制解码长度。Map 的每对键值消耗两个值、一个条目，即使某实现写成扁平数组。不能把格式 token 个数直接当逻辑值数。
 
-[单视图贯通实验](../05-testing/experiments/V2-02/README.md#5-t--从方法目录到嵌套对象)只验证上述规则的一个子集。共同判据直接用于测试和评审，暂不新增通用中间对象树、token 接口或第二套类型表。
+[单视图贯通实验](../05-testing/experiments/serialization/dto-property-binding/README.md#5-t--从方法目录到嵌套对象)只验证上述规则的一个子集。共同判据直接用于测试和评审，暂不新增通用中间对象树、token 接口或第二套类型表。
 
 ### 5.2 协议分支与 JSON 表示
 
@@ -117,7 +117,7 @@ JSON 使用 UTF-8、无 BOM、单根且读到 EOF，允许 JSON 空白，不启�
 | float、double 及包装 | 对应 Java 21 Float/Double.toString 生成数字词法。读浮点 token，按目标精度直接解析，要求有限且重新生成的文本逐字相同，防止上溢、下溢和静默舍入。1.0 可用，1、1.00、1e0 对此声明均拒绝。该词法约束仅用于 JSON。[Java 21 Double 规范](https://docs.oracle.com/en/java/javase/21/docs/api/java.base/java/lang/Double.html#toString(double)) |
 | String、枚举 | JSON 字符串，孤立代理用转义。枚举写精确名称，拒绝序号、未知名和 toString 别名 |
 | 数组、List、Set | JSON 数组。包括 byte[]、char[]，暂不接受 Base64 或整段文本代替。先核对数组类别及组件可赋值性，逐项处理，按计划组件 Class 逐层 Array.newInstance。Set.add 返回 false 即失败，发送端同样查重 |
-| `Map<String,V>` | 交替键值数组，如 `["a",1,"b",null]`。读完键先查重再读 V，拒绝奇数项和非字符串键。前值为 null 也能查重。`@type` 是普通数据。比 JSON 对象少些直观性，但避开[字段名反例](../05-testing/experiments/D1-V2/README.md)和名称表驻留 |
+| `Map<String,V>` | 交替键值数组，如 `["a",1,"b",null]`。读完键先查重再读 V，拒绝奇数项和非字符串键。前值为 null 也能查重。`@type` 是普通数据。比 JSON 对象少些直观性，但避开[字段名反例](../05-testing/experiments/serialization/json-type-contract-and-limits/README.md)和名称表驻留 |
 | Bean | JSON 对象，写端按属性名自然序逐项输出，null 属性也写。读端按解码后的属性名定位，用位图查重，收齐后构造并按槽序赋值 |
 | null | 只接受 JSON null，禁止用缺项代替 |
 

@@ -1,12 +1,13 @@
 # Isolated fixtures only. Use V2-01's test dependencies and the actual local model.
 $ErrorActionPreference = 'Stop'
-Push-Location (Resolve-Path "$PSScriptRoot/../../../..")
+Push-Location (Resolve-Path "$PSScriptRoot/../../../../..")
 try {
-    $dir = 'docs/05-testing/experiments/V2-02'
+    $dir = $PSScriptRoot
     $out = "$dir/target/classes"
     New-Item -ItemType Directory -Force -Path $out | Out-Null
-    $cpFile = "$PWD/$dir/target/classpath.txt"
-    mvn -B -ntp -f docs/05-testing/experiments/V2-01/pom.xml org.apache.maven.plugins:maven-dependency-plugin:3.8.1:build-classpath "-Dmdep.outputFile=$cpFile"
+    $cpFile = "$dir/target/classpath.txt"
+    $typePom = (Resolve-Path "$PSScriptRoot/../jackson-type-adaptation/pom.xml").Path
+    mvn -B -ntp -f $typePom org.apache.maven.plugins:maven-dependency-plugin:3.8.1:build-classpath "-Dmdep.outputFile=$cpFile"
     if ($LASTEXITCODE -ne 0) { throw 'classpath failed' }
     $cp = (Get-Content -Raw $cpFile).Trim()
     $src = (Get-ChildItem span-rpc-core/src/main/java -Filter *.java -Recurse).FullName

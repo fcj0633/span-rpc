@@ -1,15 +1,30 @@
-# V2-02 普通 DTO 实验记录
+# 普通 DTO 属性解析与对象绑定实验
 
-2026-12-19，输入 [d0f401e](https://github.com/fcj0633/span-rpc/commit/d0f401e916833746a7227d6b07ab937329c5d092)。[实验前判据](../../../04-development/tasks/D1-V2-序列化验证.md)见 §7。[专项设计](../../../03-design/06B-普通DTO与属性绑定设计.md)给出建议与未决边界。两组 Java 文件只验证有限样例，不提供生产编解码器。
+**实验编号** V2-02（P/G/B/C/T 组）
+
+**关联任务与设计** [D1-V2 序列化验证](../../../../04-development/tasks/D1-V2-序列化验证.md) · [普通 DTO 与属性绑定设计](../../../../03-design/06B-普通DTO与属性绑定设计.md)
+
+验证属性发现、泛型继承、访问器与构造顺序，以及真实方法目录到嵌套对象的绑定。
+
+固定样例已通过，完整通用属性发现、递归类型图与实际资源保护仍待验证。
+
+| 文件 | 用途 |
+|---|---|
+| [PropertyProbe.java](PropertyProbe.java) | P/G 组，属性发现、泛型替换与桥接反例 |
+| [BindingProbe.java](BindingProbe.java) | B/C 组，固定对象绑定、访问顺序及并发隔离 |
+| [CatalogProbe.java](CatalogProbe.java) | T 组，真实方法目录、嵌套 DTO 双向转换及限额 |
+| [run.ps1](run.ps1) | 运行各探针并检查 javap 桥接输出 |
+
+2026-12-19，输入 [d0f401e](https://github.com/fcj0633/span-rpc/commit/d0f401e916833746a7227d6b07ab937329c5d092)。[实验前判据](../../../../04-development/tasks/D1-V2-序列化验证.md)见 §7。[专项设计](../../../../03-design/06B-普通DTO与属性绑定设计.md)给出建议与未决边界。首轮两个探针只验证有限样例，不提供生产编解码器。
 
 ## 1. 环境与命令
 
-Windows 11 amd64，Oracle JDK 21.0.10+8-LTS-217，Maven 3.9.14，PowerShell，普通 classpath，未启用 preview。复用 [V2-01 POM](../V2-01/pom.xml) 的测试 classpath。PropertyProbe 对照 Databind 2.21.10、annotations 2.21 及 JDK 自省。BindingProbe 的 JSON 路径只用 Core 2.21.10。脚本使用 javac --release 21、UTF-8、真实 core 源码和 -Xmx64m，编译产物均在本目录 target 下。
+Windows 11 amd64，Oracle JDK 21.0.10+8-LTS-217，Maven 3.9.14，PowerShell，普通 classpath，未启用 preview。复用 [V2-01 POM](../jackson-type-adaptation/pom.xml) 的测试 classpath。PropertyProbe 对照 Databind 2.21.10、annotations 2.21 及 JDK 自省。BindingProbe 的 JSON 路径只用 Core 2.21.10。脚本使用 javac --release 21、UTF-8、真实 core 源码和 -Xmx64m，编译产物均在本目录 target 下。
 
 ```powershell
 java -version
 mvn -version
-& ./docs/05-testing/experiments/V2-02/run.ps1
+& ./docs/05-testing/experiments/serialization/dto-property-binding/run.ps1
 ```
 
 [脚本](run.ps1)执行首轮两组探针及 §5 新增的 T 组，并以 javap 检查桥接方法。需要 Maven 缓存或可用仓库。异常、断言或命令失败均中止。下列是首轮实测输出，JDK/Jackson 的选择供观察，P 组断言针对实验的受限规则。
@@ -74,7 +89,7 @@ Shadow 的方法级 T 与类级 T 同名，方法变量保持未解析。raw 与
 
 ## 5. T · 从方法目录到嵌套对象
 
-2026-12-20，基线 [740fd7d](https://github.com/fcj0633/span-rpc/commit/740fd7dafe164d5e75a4a0ee5944ba0317f15d43)，[预定判据见 §11.1](../../../04-development/tasks/D1-V2-序列化验证.md#111-首项实验判据执行前)。按 §1 环境与脚本运行 [CatalogProbe](CatalogProbe.java)。复跑 P/G/B/C 的原有断言和 javap 检查，结果与上文相同。新增输出如下。
+2026-12-20，基线 [740fd7d](https://github.com/fcj0633/span-rpc/commit/740fd7dafe164d5e75a4a0ee5944ba0317f15d43)，[预定判据见 §11.1](../../../../04-development/tasks/D1-V2-序列化验证.md#111-首项实验判据执行前)。按 §1 环境与脚本运行 [CatalogProbe](CatalogProbe.java)。复跑 P/G/B/C 的原有断言和 javap 检查，结果与上文相同。新增输出如下。
 
 ```text
 T echo(Object) -> Batch<Long>, List<Cell<Long>[]>, request=5/2/7 response=4/2/6

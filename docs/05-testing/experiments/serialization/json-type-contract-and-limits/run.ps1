@@ -1,15 +1,15 @@
 # Run from any working directory. Use the existing isolated Maven project only.
 $ErrorActionPreference = 'Stop'
-Push-Location (Resolve-Path "$PSScriptRoot/../../../..")
+Push-Location (Resolve-Path "$PSScriptRoot/../../../../..")
 try {
-    mvn -B -ntp -f docs/05-testing/experiments/V2-01/pom.xml clean test org.apache.maven.plugins:maven-dependency-plugin:3.8.1:tree
+    $typePom = (Resolve-Path "$PSScriptRoot/../jackson-type-adaptation/pom.xml").Path
+    mvn -B -ntp -f $typePom clean test org.apache.maven.plugins:maven-dependency-plugin:3.8.1:tree
     if ($LASTEXITCODE -ne 0) { throw 'V2-01 failed' }
-    $exp = 'docs/05-testing/experiments'
-    $dir = "$exp/D1-V2"
+    $dir = $PSScriptRoot
     $out = "$dir/target/classes"
-    $cpFile = "$PWD/$dir/target/classpath.txt"
+    $cpFile = "$dir/target/classpath.txt"
     New-Item -ItemType Directory -Force -Path $out | Out-Null
-    mvn -B -ntp -f "$exp/V2-01/pom.xml" org.apache.maven.plugins:maven-dependency-plugin:3.8.1:build-classpath "-Dmdep.outputFile=$cpFile"
+    mvn -B -ntp -f $typePom org.apache.maven.plugins:maven-dependency-plugin:3.8.1:build-classpath "-Dmdep.outputFile=$cpFile"
     if ($LASTEXITCODE -ne 0) { throw 'classpath failed' }
     $cp = (Get-Content -Raw $cpFile).Trim()
     $sources = (Get-ChildItem span-rpc-core/src/main/java -Recurse -Filter *.java).FullName

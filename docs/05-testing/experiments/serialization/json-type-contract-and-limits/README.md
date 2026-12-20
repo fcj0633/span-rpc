@@ -1,16 +1,32 @@
-# D1-V2 序列化对照实验
+# JSON 类型合同与资源限制实验
 
-2026-12-14，基线 [4ff3e57](https://github.com/fcj0633/span-rpc/commit/4ff3e57f94558274e2f6e4d23dc7a2ab6d0153ff)，需求 1.10。按[实验任务](../../../04-development/tasks/D1-V2-序列化验证.md)补跑 V2-01，为 V2-02～04 取样，向 [V2-05 候选设计](../../../03-design/06-RPC协议与序列化设计.md)提供证据。本目录的 A/B/C 是局部实验编号。没有注册服务或调用业务，不代表完整 V2、ACC 或 PERF 通过。
+**实验编号** D1-V2（A/B/C 组）
+
+**关联任务与设计** [D1-V2 序列化验证](../../../../04-development/tasks/D1-V2-序列化验证.md) · [RPC 协议与序列化设计](../../../../03-design/06-RPC协议与序列化设计.md) · [总体技术路线评审](../../../../03-design/06A-序列化总体技术路线评审.md)
+
+验证基于可信声明的 JSON 转换、普通 Databind 绑定反例，以及深度、数量和输出等过程保护。
+
+固定样例已实测，仍需完整类型图、替换件、累计缓冲与交接验证。
+
+| 文件 | 用途 |
+|---|---|
+| [Probe.java](Probe.java) | A 组，真实方法目录、标量、容器、非法输入、限额与并发样例 |
+| [BindingProbe.java](BindingProbe.java) | B 组，Databind 直接绑定及预检反例 |
+| [BoundaryProbe.java](BoundaryProbe.java) | C 组，多视图、泛型、浮点与组合边界 |
+| [路线评审对照.md](路线评审对照.md) | JShell 输入及 Core、Databind 路线对照结果 |
+| [run.ps1](run.ps1) | 复跑类型适配测试和 A/B/C 组 |
+
+2026-12-14，基线 [4ff3e57](https://github.com/fcj0633/span-rpc/commit/4ff3e57f94558274e2f6e4d23dc7a2ab6d0153ff)，需求 1.10。按[实验任务](../../../../04-development/tasks/D1-V2-序列化验证.md)补跑 V2-01，为 V2-02～04 取样，向 [V2-05 候选设计](../../../../03-design/06-RPC协议与序列化设计.md)提供证据。本目录的 A/B/C 是局部实验编号。没有注册服务或调用业务，不代表完整 V2、ACC 或 PERF 通过。
 
 ## 1. 如何复现
 
-Windows 11 amd64，Oracle JDK 21.0.10+8-LTS-217，javac 21.0.10，Maven 3.9.14，PowerShell，UTF-8。使用 [V2-01 的实验 POM](../V2-01/pom.xml)解析 test 依赖。实测 jackson-databind 和 jackson-core 均为 2.21.10，jackson-annotations 2.21，JUnit Jupiter 5.13.4。根 reactor 不包含本目录。
+Windows 11 amd64，Oracle JDK 21.0.10+8-LTS-217，javac 21.0.10，Maven 3.9.14，PowerShell，UTF-8。使用 [V2-01 的实验 POM](../jackson-type-adaptation/pom.xml)解析 test 依赖。实测 jackson-databind 和 jackson-core 均为 2.21.10，jackson-annotations 2.21，JUnit Jupiter 5.13.4。根 reactor 不包含本目录。
 
 ```powershell
 java -version
 javac -version
 mvn -version
-& ./docs/05-testing/experiments/D1-V2/run.ps1
+& ./docs/05-testing/experiments/serialization/json-type-contract-and-limits/run.ps1
 ```
 
 [脚本](run.ps1)先跑 V2-01 的 clean test 和依赖树，再导出测试 classpath，用 javac --release 21 编译真实 core 源码及三个独立探针，逐一以 -Xmx64m 运行。输出在各自 target/ 下。堆参数只限定本次实验环境。第一次运行需要 Maven 可访问仓库或已有缓存。异常或断言失败时脚本报错。
@@ -21,7 +37,7 @@ mvn -version
 
 | 研究 / 入口 | 输入、预期及实际 |
 |---|---|
-| V2-01 / [原实验](../V2-01/README.md) | 原 5 测试全部通过，0 失败、错误、跳过。泛型数组、Box、静态嵌套类可按目标恢复。动态写 Admin 有 permission，按 User 声明写只剩 id 和 name。此项通过指反例成立 |
+| V2-01 / [原实验](../jackson-type-adaptation/README.md) | 原 5 测试全部通过，0 失败、错误、跳过。泛型数组、Box、静态嵌套类可按目标恢复。动态写 Admin 有 permission，按 User 声明写只剩 id 和 name。此项通过指反例成立 |
 | V2-02 / [A2、A3](Probe.java) | 16 个标量样本和 null 逐类比较成功，覆盖八种基本类型对应的装箱值、负零、极值、枚举、字符串。int[] 两端点往返，`Map<String,Set<Integer>>` 固定样例按目标恢复。拒绝整型越界、小数转 int、字符串转数值、基本类型 null、浮点上溢/下溢/非规范小数、未知枚举、重复键/元素、奇数项、null 键、缺属性、额外字段、类型提示、子类、截断、尾随根和错误 UTF-8。默认生成器将 NaN 写为字符串 "NaN" |
 | V2-02 / [B1](BindingProbe.java) | 关闭注解、标量强转和浮点转整数，开启 primitive null、未知字段、尾随和 creator 缺属性失败。普通 Bean 读 {} 后 int 仍为 0，Set 读 [1,1] 只剩一个 1，读三元素 List 后再检查已构造三个 Bean。先检查 getter 得到 ok，再由 Writer 输出 longer。只能排除这套直接绑定方式，未排除专用 Jackson 模块 |
 | V2-02 / [C2](BoundaryProbe.java) | Random(21) 分别取 10000 个 float 和 double 原始位。19,963 个有限数以对应包装类 toString 写入 JSON 数字，按同一声明解析并回写核对词法，原始位全部相同。37 个非有限样本排除在此统计外。样本不证明全部位模式 |
@@ -38,6 +54,6 @@ mvn -version
 
 ## 4. 证据范围
 
-实验代码按固定类型及特定输入断言，多处直接使用已知长度、内存数组或简化对象。不能复制为生产解码器。还未联合验证完整 DTO 类型图、通用方法计划、所有方向一致性、替换件、总缓冲容量、异常交接、并发取消与真实释放。下一轮输入及门槛见[任务 §5](../../../04-development/tasks/D1-V2-序列化验证.md)。
+实验代码按固定类型及特定输入断言，多处直接使用已知长度、内存数组或简化对象。不能复制为生产解码器。还未联合验证完整 DTO 类型图、通用方法计划、所有方向一致性、替换件、总缓冲容量、异常交接、并发取消与真实释放。下一轮输入及门槛见[任务 §5](../../../../04-development/tasks/D1-V2-序列化验证.md)。
 
 2026-12-19 [路线评审对照](路线评审对照.md)补充了直接写与手工预读、总 token 和每容器计数、逐项绑定与嵌套绑定的差异。B1 的重复读取发生在手工校验和 Writer 两个步骤中。

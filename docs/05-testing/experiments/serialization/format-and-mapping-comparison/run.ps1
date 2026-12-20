@@ -1,10 +1,10 @@
 param([switch]$Benchmark)
 $ErrorActionPreference = 'Stop'
-Push-Location (Resolve-Path "$PSScriptRoot/../../../..")
+Push-Location (Resolve-Path "$PSScriptRoot/../../../../..")
 try {
-    $dir = 'docs/05-testing/experiments/V2-FORMAT'
+    $dir = $PSScriptRoot
     $out = "$dir/target/classes"
-    $cpFile = "$PWD/$dir/target/classpath.txt"
+    $cpFile = "$dir/target/classpath.txt"
     New-Item -ItemType Directory -Force $out | Out-Null
     mvn -B -ntp -f "$dir/pom.xml" org.apache.maven.plugins:maven-dependency-plugin:3.8.1:tree org.apache.maven.plugins:maven-dependency-plugin:3.8.1:build-classpath "-Dmdep.outputFile=$cpFile"
     if ($LASTEXITCODE -ne 0) { throw 'dependency resolution failed' }

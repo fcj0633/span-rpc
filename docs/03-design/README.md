@@ -12,12 +12,12 @@
 |---|---|---|
 | [00-详细设计计划](00-详细设计计划.md) | 设计组织、内容标准、文档地图、依赖和编码准入 | 完成 |
 | [01-工程结构与开发规范.md](01-工程结构与开发规范.md) | Java 21/Maven工程、依赖、构建与测试约束 | DESIGN-D0 设计完成，[D0-01 构建验收通过](../04-development/tasks/D0-01-工程初始化.md#7-实施记录) |
-| [02-服务身份与方法模型.md](02-服务身份与方法模型.md) | 逻辑服务身份、声明签名、可信目录、桥接归一、泛型绑定及提供者准备 | [D1-01](../04-development/tasks/D1-01-服务身份与方法描述.md#7-实施记录) 和 [D1-02](../04-development/tasks/D1-02-可信方法目录与声明类型.md#4-实施记录) 局部验收通过，[研究证据](../05-testing/experiments/SVC-REFLECT-01/README.md)，V2 局部实测 |
+| [02-服务身份与方法模型.md](02-服务身份与方法模型.md) | 逻辑服务身份、声明签名、可信目录、桥接归一、泛型绑定及提供者准备 | [D1-01](../04-development/tasks/D1-01-服务身份与方法描述.md#7-实施记录) 和 [D1-02](../04-development/tasks/D1-02-可信方法目录与声明类型.md#4-实施记录) 局部验收通过，[研究证据](../05-testing/experiments/service-model/method-catalog-reflection/README.md)，V2 局部实测 |
 | 03~05 基础模型设计 | 错误、配置、时间及生命周期 | 随D1开展 |
-| [06-RPC协议与序列化设计](06-RPC协议与序列化设计.md) | 可信类型、流式 JSON、消息体、失败与资源保护 | [D1-V2 局部实验](../05-testing/experiments/D1-V2/README.md)已执行，总体路线已确认，帧及交接未定稿 |
-| [06A-序列化总体技术路线评审](06A-序列化总体技术路线评审.md) | TypeShape 与转换计划、Core 和 Databind 对照、P0 职责及简化 | [对照实验](../05-testing/experiments/D1-V2/路线评审对照.md)完成，总体路线已确认 |
-| [06B-普通DTO与属性绑定设计](06B-普通DTO与属性绑定设计.md) | Bean 支持边界、属性解析、泛型及对象绑定 | [V2-02 隔离实验](../05-testing/experiments/V2-02/README.md)局部通过，DTO 细则待评审 |
-| [06C-序列化格式与对象映射专项评审](06C-序列化格式与对象映射专项评审.md) | 放开默认格式前提，比较 Jackson JSON、CBOR、Kryo | [V2-FORMAT 局部实验及 JMH](../05-testing/experiments/V2-FORMAT/README.md)完成，推荐意见待复核 |
+| [06-RPC协议与序列化设计](06-RPC协议与序列化设计.md) | 可信类型、流式 JSON、消息体、失败与资源保护 | [D1-V2 局部实验](../05-testing/experiments/serialization/json-type-contract-and-limits/README.md)已执行，总体路线已确认，帧及交接未定稿 |
+| [06A-序列化总体技术路线评审](06A-序列化总体技术路线评审.md) | TypeShape 与转换计划、Core 和 Databind 对照、P0 职责及简化 | [对照实验](../05-testing/experiments/serialization/json-type-contract-and-limits/路线评审对照.md)完成，总体路线已确认 |
+| [06B-普通DTO与属性绑定设计](06B-普通DTO与属性绑定设计.md) | Bean 支持边界、属性解析、泛型及对象绑定 | [V2-02 隔离实验](../05-testing/experiments/serialization/dto-property-binding/README.md)局部通过，DTO 细则待评审 |
+| [06C-序列化格式与对象映射专项评审](06C-序列化格式与对象映射专项评审.md) | 放开默认格式前提，比较 Jackson JSON、CBOR、Kryo | [V2-FORMAT 局部实验及 JMH](../05-testing/experiments/serialization/format-and-mapping-comparison/README.md)完成，推荐意见待复核 |
 | 07~14 核心模块设计 | 网络、调用、连接、服务端、代理、发现、选择、资源 | 按合同与证据逐步形成 |
 | 15 P1扩展设计 | P1异步、重试、治理及扩展集成 | P0稳定后分批 |
 

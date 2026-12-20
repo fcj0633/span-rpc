@@ -7,7 +7,7 @@
     <groupId>edu.swu.fcj.spanrpc</groupId>
     <artifactId>span-rpc-parent</artifactId>
     <version>0.1.0-SNAPSHOT</version>
-    <relativePath>../../../../pom.xml</relativePath>
+    <relativePath>../../../../../pom.xml</relativePath>
   </parent>
   <artifactId>span-rpc-v2-01-probe</artifactId>
   <dependencyManagement>
@@ -27,7 +27,7 @@
       <plugin>
         <groupId>org.codehaus.mojo</groupId><artifactId>build-helper-maven-plugin</artifactId><version>3.6.2</version>
         <executions><execution><id>actual-core-sources</id><phase>generate-sources</phase><goals><goal>add-source</goal></goals>
-          <configuration><sources><source>${project.basedir}/../../../../span-rpc-core/src/main/java</source></sources></configuration>
+          <configuration><sources><source>${project.basedir}/../../../../../span-rpc-core/src/main/java</source></sources></configuration>
         </execution></executions>
       </plugin>
       <plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><configuration><failIfNoTests>true</failIfNoTests></configuration></plugin>

@@ -4,7 +4,7 @@
 
 **总体路线已确认，以下 DTO 细则为候选，待评审。** 沿用 [06 §3](06-RPC协议与序列化设计.md) 的 TypeShape、轻量 MethodPlan、BeanIndex，优先 Jackson Core。本文细化普通 DTO，其他标量、Map 表示、集合、同键方法合并和总容量仍按各自任务推进。未引入生产依赖。
 
-行为依据为 [RPC-02～05 及 §4](../01-requirements/functional/02-远程方法调用.md)、[PRO-05～08](../01-requirements/functional/03-网络通信与协议.md)、SVC-07、ERR-01～04、EXT-01、NFR-01/05/17～19/22～23，[ACC-03/04/06/19/22](../01-requirements/需求验收标准.md) 的局部判据。涉及 OPEN-01/03/09/11。[实验报告](../05-testing/experiments/V2-02/README.md)区分实测和仍待证明的部分。
+行为依据为 [RPC-02～05 及 §4](../01-requirements/functional/02-远程方法调用.md)、[PRO-05～08](../01-requirements/functional/03-网络通信与协议.md)、SVC-07、ERR-01～04、EXT-01、NFR-01/05/17～19/22～23，[ACC-03/04/06/19/22](../01-requirements/需求验收标准.md) 的局部判据。涉及 OPEN-01/03/09/11。[实验报告](../05-testing/experiments/serialization/dto-property-binding/README.md)区分实测和仍待证明的部分。
 
 ## 1. 一份普通 DTO 的合同
 
@@ -161,9 +161,9 @@ flowchart TD
 
 ## 7. 从实验到下一轮验证
 
-[实验 P/G/B/C](../05-testing/experiments/V2-02/README.md)取得元数据、访问及拒绝时点的局部证据。P 有 14 类正反例和顺序置换，G 用真实目录输入，B 单独验证固定两槽，C 覆盖路径恢复及 4 × 100 对并发操作。
+[实验 P/G/B/C](../05-testing/experiments/serialization/dto-property-binding/README.md)取得元数据、访问及拒绝时点的局部证据。P 有 14 类正反例和顺序置换，G 用真实目录输入，B 单独验证固定两槽，C 覆盖路径恢复及 4 × 100 对并发操作。
 
-2026-12-20，[T 组](../05-testing/experiments/V2-02/README.md#5-t--从方法目录到嵌套对象)将其中一条路径连通。两份独立目录分别解析本地入口和远端擦除键，按发现的属性处理 `Batch<Long> → List<Cell<Long>[]> → Cell<Long> → Long`。同一个 Cell 类的 String 与 Long 两种形状互不混用。少一个总值额度时，内层 Cell 已构造并赋值，外层 Batch 未构造，模拟业务调用次数为 0。因此要把“当前对象何时可构造”和“何时可将完整请求交给业务”分开验证。
+2026-12-20，[T 组](../05-testing/experiments/serialization/dto-property-binding/README.md#5-t--从方法目录到嵌套对象)将其中一条路径连通。两份独立目录分别解析本地入口和远端擦除键，按发现的属性处理 `Batch<Long> → List<Cell<Long>[]> → Cell<Long> → Long`。同一个 Cell 类的 String 与 Long 两种形状互不混用。少一个总值额度时，内层 Cell 已构造并赋值，外层 Batch 未构造，模拟业务调用次数为 0。因此要把“当前对象何时可构造”和“何时可将完整请求交给业务”分开验证。
 
 下一轮优先补下表未覆盖的分支。T 组只支持固定样例的单视图和父类链，仍需核查接口多路径、访问器分别声明在不同类、原始反射类型不同但绑定后相同的属性，以及递归声明的预算。不得将实验中的直接反射类型比较当作正式拒绝条件。
 
