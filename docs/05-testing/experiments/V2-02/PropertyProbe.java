@@ -118,7 +118,11 @@ public final class PropertyProbe {
         }
         return parts.toString();
     }
+    record Pair(String name, Method read, Method write) {}
     static String inspect(Class<?> type, boolean reverse) throws Exception {
+        return inspect(type, reverse, new ArrayList<>());
+    }
+    static String inspect(Class<?> type, boolean reverse, List<Pair> pairs) throws Exception {
         if (type.isRecord()) return "record";
         if (Arrays.stream(type.getFields()).anyMatch(f -> !Modifier.isStatic(f.getModifiers()))) return "field";
         try { MethodHandles.publicLookup().unreflectConstructor(type.getConstructor()); }
@@ -154,6 +158,7 @@ public final class PropertyProbe {
             MethodHandles.publicLookup().unreflect(r);
             MethodHandles.publicLookup().unreflect(w);
             if (!r.getGenericReturnType().equals(w.getGenericParameterTypes()[0])) return "mismatch";
+            pairs.add(new Pair(name, r, w));
         }
         return "ok";
     }

@@ -12,7 +12,7 @@ mvn -version
 & ./docs/05-testing/experiments/V2-02/run.ps1
 ```
 
-[脚本](run.ps1)执行两组断言并以 javap 检查桥接方法。需要 Maven 缓存或可用仓库。异常、断言或命令失败均中止。下列是实测输出，JDK/Jackson 的选择供观察，P 组断言针对实验的受限规则。
+[脚本](run.ps1)执行首轮两组探针及 §5 新增的 T 组，并以 javap 检查桥接方法。需要 Maven 缓存或可用仓库。异常、断言或命令失败均中止。下列是首轮实测输出，JDK/Jackson 的选择供观察，P 组断言针对实验的受限规则。
 
 ```text
 Jackson flags={"enabled":false} names={"url":"ok"}
@@ -71,3 +71,31 @@ Shadow 的方法级 T 与类级 T 同名，方法变量保持未解析。raw 与
 | 4 个线程共享工厂及访问元数据 | 屏障起跑，各 100 对缺属性拒绝和合法往返，400 对的值及访问次数符合预期 |
 
 **范围限制。** 两个探针分开验证发现、类型替换和访问顺序。未将通用发现器接入任意 DTO 图。B 的小型内存流、固定槽数和 C 的独立路径遍历不证明实例容量、完整字节保护或真实业务分派。没有覆盖强模块封装、不可见注解依赖、全部泛型覆盖链、恶意字节码、任意用户代码行为、跨 JVM、V3～V5 或完整 ACC/PERF。
+
+## 5. T · 从方法目录到嵌套对象
+
+2026-12-20，基线 [740fd7d](https://github.com/fcj0633/span-rpc/commit/740fd7dafe164d5e75a4a0ee5944ba0317f15d43)，[预定判据见 §11.1](../../../04-development/tasks/D1-V2-序列化验证.md#111-首项实验判据执行前)。按 §1 环境与脚本运行 [CatalogProbe](CatalogProbe.java)。复跑 P/G/B/C 的原有断言和 javap 检查，结果与上文相同。新增输出如下。
+
+```text
+T echo(Object) -> Batch<Long>, List<Cell<Long>[]>, request=5/2/7 response=4/2/6
+T rejects read/write depth=-/- items=-/- values=CS/g missing=CS trailing=CSBV polluted=g
+T local calls: invalid requests=0 (including wrong arity), invalid response after echo=1
+T parallel=4x100 invalid/valid pairs
+```
+
+两次调用 MethodCatalog.inspect，分别从 resolveLocal 和 find 进入各自的单视图计划。每份目录内三个方法共用一份只读属性索引，复用 P 组发现的成对方法和 G 组的类型替换。沿 `Batch<T> → Middle<Cell<T>> → Parent<List<Cell<T>[]>>` 解析继承属性。读取时按发现的槽位暂存，构造完成后才交给上一级。模拟目标只计数并原样返回参数。请求和响应分别走字符流，不涉及真实网络或严格 UTF-8 输入。
+
+| 输入及操作 | 实际结果 |
+|---|---|
+| 准备及分别恢复 `Cell<String>` 与 `Cell<Long>` | 准备轨迹为空。两个根共享索引，文本 "42" 与整数 42 分别可往返，交换表示时在构造前拒绝 |
+| 请求 `[{"value":[[{"value":42}]],"version":"v1"}]` 及去掉外层向量的响应 | 本地方法 echo(T) 与真实键 echo(java.lang.Object) 的参数、结果形状一致。两端断言运行类 Cell[]、元素值 Long 42 和版本文本。按深度 D、容器 E、总值 N 计，请求恰好 5/2/7，响应 4/2/6，均可双向处理 |
+| 仅把请求 D 降到 4 或 E 降到 1 | 读写均失败。D 在进入 Cell 时拒绝，E 在有两个属性的 Batch 处拒绝。未记录被观测的构造或访问事件 |
+| 仅把请求 N 降到 6 | 读到 version 时已构造并赋值 Cell，Batch 未构造。写端已读取 Cell.value，未再取 version。均失败 |
+| 深层 Long 槽收到文本，或经擦除 setter 在数组元素中放入 String | 读端未构造 Cell，写端读取一次 Cell.value 后拒绝，未返回完整文本 |
+| 少 version、尾随第二根、零参、多参 | 缺项仅构造内层，尾随根时两层均已构造。零参和多参 `[null,第二个对象]` 均拒绝，未构造第二个对象。上述无效请求与读端超限均未调用模拟目标 |
+| 已调用后把响应中的整数改为文本 | 恢复失败，该次独立目标调用计数仍为 1 |
+| 4 个线程各 100 对非法请求和带独立序号的合法请求 | 400 对全部符合预期，核对各线程的值与事件序列 |
+
+C/S/g 分别表示 Cell 构造、赋值、取值，B/V/v 表示 Batch 构造、version 赋值、取值。继承的 Parent.value 访问器未插桩，空轨迹仅说明这些指定事件未发生。请求 N 的 7 个值依次为向量、Batch、List、数组、Cell、Long、version。属性名不计入 N。
+
+**证据范围。** 仅覆盖上述固定方法与无环样例。请求向量在探针中借用单元素 List，属性配对只处理读写方法在同一个声明类且反射类型相同的样例。没有实现通用属性发现与投影、循环图与准备预算，也没有证明字节缓冲、实际分派、实例容量、跨 JVM 或替代编码。§4 首轮限制在本节未覆盖的部分继续有效。
