@@ -18,6 +18,7 @@
 | [06A-序列化总体技术路线评审](06A-序列化总体技术路线评审.md) | TypeShape 与转换计划、Core 和 Databind 对照、P0 职责及简化 | [对照实验](../05-testing/experiments/serialization/json-type-contract-and-limits/路线评审对照.md)完成，总体路线已确认 |
 | [06B-普通DTO与属性绑定设计](06B-普通DTO与属性绑定设计.md) | Bean 支持边界、属性解析、泛型及对象绑定 | [V2-02 隔离实验](../05-testing/experiments/serialization/dto-property-binding/README.md)H/R 及 T 新元数据路径局部通过，继承与递归候选已细化，DTO 细则待评审 |
 | [06C-序列化格式与对象映射专项评审](06C-序列化格式与对象映射专项评审.md) | 放开默认格式前提，比较 Jackson JSON、CBOR、Kryo | [V2-FORMAT 局部实验及 JMH](../05-testing/experiments/serialization/format-and-mapping-comparison/README.md)完成，推荐意见待复核 |
+| [06D-基础类型与容器绑定设计](06D-基础类型与容器绑定设计.md) | 标量、数组、集合、数值语义、共同合同及 JSON 表示 | [S/A/K 专题](../05-testing/experiments/serialization/json-type-contract-and-limits/README.md#5-sak-基础值数组与容器合同)局部通过，类型边界与具体集合候选待评审 |
 | 07~14 核心模块设计 | 网络、调用、连接、服务端、代理、发现、选择、资源 | 按合同与证据逐步形成 |
 | 15 P1扩展设计 | P1异步、重试、治理及扩展集成 | P0稳定后分批 |
 

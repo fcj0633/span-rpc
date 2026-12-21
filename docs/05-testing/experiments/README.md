@@ -6,7 +6,7 @@
 |---|---|---|---|---|
 | 服务方法模型 | [服务方法目录反射](service-model/method-catalog-reflection/README.md) | SVC-REFLECT-01 | Java 接口方法、继承、桥接、泛型及访问行为 | 已取得实验结果 |
 | 序列化 | [Jackson 类型适配](serialization/jackson-type-adaptation/README.md) | V2-01 | TypeShape 与 Jackson JavaType 的适配 | 5 项测试已补跑通过 |
-| 序列化 | [JSON 类型合同与资源限制](serialization/json-type-contract-and-limits/README.md) | D1-V2（A/B/C） | 类型规则、对象绑定对照及过程保护 | 已有局部证据 |
+| 序列化 | [JSON 类型合同与资源限制](serialization/json-type-contract-and-limits/README.md) | D1-V2（A/B/C，S/A/K 专题） | 类型规则、对象绑定对照及过程保护 | 基础值、数组及容器专题局部通过 |
 | 序列化 | [普通 DTO 属性解析与绑定](serialization/dto-property-binding/README.md) | V2-02（P/G/B/C/T/H/R） | 属性发现、泛型继承、有限类型闭包和嵌套对象恢复 | H/R 及 T 元数据路径局部通过，细则待评审 |
 | 序列化 | [格式与对象映射对照](serialization/format-and-mapping-comparison/README.md) | V2-FORMAT | JSON、CBOR、Kryo 行为及局部性能比较 | 专项研究完成，细则待评审 |
 
