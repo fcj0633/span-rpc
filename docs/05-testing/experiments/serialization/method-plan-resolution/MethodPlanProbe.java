@@ -96,8 +96,14 @@ public final class MethodPlanProbe {
     static final class Exhausted extends RuntimeException {}
     static final class Budget {
         int left;
-        Budget(int work) { left = work; }
-        void tick(int depth) { if (depth > 64 || left-- <= 0) throw new Exhausted(); }
+        final Runnable charge;
+        Budget(int work) { this(work, () -> {}); }
+        Budget(int work, Runnable charge) { left = work; this.charge = charge; }
+        void tick(int depth) {
+            if (depth > 64 || left <= 0) throw new Exhausted();
+            charge.run();
+            left--;
+        }
         void inspect(TypeShape s, int depth) {
             tick(depth);
             switch (s) {
@@ -284,9 +290,11 @@ public final class MethodPlanProbe {
         completed.putAll(staged);
     }
     static Side prepare(Class<?> api, int work, boolean injected) throws Exception {
+        return prepare(api, new Budget(work), new InheritanceProbe.Budget(64, 65536), injected);
+    }
+    static Side prepare(Class<?> api, Budget budget, InheritanceProbe.Budget beanBudget,
+                        boolean injected) throws Exception {
         var catalog = MethodCatalog.inspect(api);
-        var budget = new Budget(work);
-        var beanBudget = new InheritanceProbe.Budget(64, 65536);
         var completed = new HashMap<TypeShape, Access>();
         var entries = new HashMap<ServiceMethod, Entry>();
         var roots = new HashMap<ServiceMethod, Roots>();

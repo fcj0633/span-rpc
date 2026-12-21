@@ -142,11 +142,18 @@ public final class InheritanceProbe {
     /** Ordered depth and work checks before any structural hash/equality of a freshly resolved shape. */
     static final class Budget {
         final int depth, work;
+        final Runnable charge;
         int used;
-        Budget(int depth, int work) { this.depth = depth; this.work = work; }
+        Budget(int depth, int work) { this(depth, work, () -> {}); }
+        Budget(int depth, int work, Runnable charge) {
+            this.depth = depth;
+            this.work = work;
+            this.charge = charge;
+        }
         void tick(int level) {
             need(level <= depth, "shape-depth");
             need(used < work, "prepare-work");
+            charge.run();
             used++;
         }
         void inspect(TypeShape shape) { inspect(shape, 1); }
