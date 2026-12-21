@@ -1,0 +1,87 @@
+U difference VALIDATED_DATA number-root reader=true got=false
+U difference VALIDATED_DATA null-root reader=true got=false
+U difference RAW_BYTES raw-c0af reader=false got=true
+U difference FORCED_BYTES raw-c0af reader=false got=true
+U difference NONCANON_BYTES raw-c0af reader=false got=true
+U difference RAW_BYTES name-c0af reader=false got=true
+U difference FORCED_BYTES name-c0af reader=false got=true
+U difference NONCANON_BYTES name-c0af reader=false got=true
+U difference RAW_BYTES raw-e080af reader=false got=true
+U difference FORCED_BYTES raw-e080af reader=false got=true
+U difference NONCANON_BYTES raw-e080af reader=false got=true
+U difference RAW_BYTES name-e080af reader=false got=true
+U difference FORCED_BYTES name-e080af reader=false got=true
+U difference NONCANON_BYTES name-e080af reader=false got=true
+U difference RAW_BYTES raw-f08080af reader=false got=true
+U difference FORCED_BYTES raw-f08080af reader=false got=true
+U difference NONCANON_BYTES raw-f08080af reader=false got=true
+U difference RAW_BYTES name-f08080af reader=false got=true
+U difference FORCED_BYTES name-f08080af reader=false got=true
+U difference NONCANON_BYTES name-f08080af reader=false got=true
+U difference NONCANON_BYTES raw-eda080 reader=false got=true
+U difference NONCANON_BYTES name-eda080 reader=false got=true
+U difference NONCANON_BYTES raw-edb080 reader=false got=true
+U difference NONCANON_BYTES name-edb080 reader=false got=true
+U difference RAW_BYTES raw-f4908080 reader=false got=true
+U difference FORCED_BYTES raw-f4908080 reader=false got=true
+U difference NONCANON_BYTES raw-f4908080 reader=false got=true
+U difference RAW_BYTES name-f4908080 reader=false got=true
+U difference FORCED_BYTES name-f4908080 reader=false got=true
+U difference NONCANON_BYTES name-f4908080 reader=false got=true
+U difference RAW_BYTES raw-f5808080 reader=false got=true
+U difference FORCED_BYTES raw-f5808080 reader=false got=true
+U difference NONCANON_BYTES raw-f5808080 reader=false got=true
+U difference RAW_BYTES name-f5808080 reader=false got=true
+U difference FORCED_BYTES name-f5808080 reader=false got=true
+U difference NONCANON_BYTES name-f5808080 reader=false got=true
+U difference NONCANON_BYTES raw-80 reader=false got=true
+U difference NONCANON_BYTES name-80 reader=false got=true
+U difference NONCANON_BYTES raw-c241 reader=false got=true
+U difference NONCANON_BYTES name-c241 reader=false got=true
+U difference NONCANON_BYTES raw-e228a1 reader=false got=true
+U difference NONCANON_BYTES name-e228a1 reader=false got=true
+U difference NONCANON_BYTES raw-e282 reader=false got=true
+U difference NONCANON_BYTES name-e282 reader=false got=true
+U difference RAW_BYTES overlong-nul reader=false got=true
+U difference FORCED_BYTES overlong-nul reader=false got=true
+U difference NONCANON_BYTES overlong-nul reader=false got=true
+U difference RAW_BYTES utf8-bom reader=false got=true
+U difference RAW_BYTES UTF-16LE reader=false got=true
+U difference VALIDATED_DATA UTF-16LE reader=false got=true
+U difference RAW_BYTES UTF-16LE-bom reader=false got=true
+U difference RAW_BYTES UTF-16BE reader=false got=true
+U difference VALIDATED_DATA UTF-16BE reader=false got=true
+U difference RAW_BYTES UTF-16BE-bom reader=false got=true
+U difference RAW_BYTES UTF-32LE reader=false got=true
+U difference VALIDATED_DATA UTF-32LE reader=false got=true
+U difference RAW_BYTES UTF-32LE-bom reader=false got=true
+U difference RAW_BYTES UTF-32BE reader=false got=true
+U difference VALIDATED_DATA UTF-32BE reader=false got=true
+U difference RAW_BYTES UTF-32BE-bom reader=false got=true
+U READER parser=ReaderBasedJsonParser differences=0
+U CHARS parser=ReaderBasedJsonParser differences=0
+U VALIDATED_BYTES parser=UTF8StreamJsonParser differences=0
+U RAW_BYTES parser=UTF8StreamJsonParser differences=20
+U FORCED_BYTES parser=UTF8StreamJsonParser differences=11
+U NONCANON_BYTES parser=ReaderBasedJsonParser differences=23
+U VALIDATED_DATA parser=UTF8DataInputJsonParser differences=6
+U seed21 random raw strings=2000 chars differences=0 validated-byte differences=0
+U threshold 4095=CHARS exact value and malformed reject
+U threshold 4096=CHARS exact value and malformed reject
+U threshold 4097=READER exact value and malformed reject
+U name identity across parser close: bytes=true reader=false
+U corpus valid=11 invalid=39 chunk sizes=1/2/3/7 slice excludes bad prefix/suffix
+U fixed DTO schema and escaped value/duplicate key checks OK
+B NUMBERS n=16 wire=59
+B B64_TEXT n=16 wire=26
+B B64_BUFFER n=16 wire=26
+B NUMBERS n=4096 wire=14932
+B B64_TEXT n=4096 wire=5466
+B B64_BUFFER n=4096 wire=5466
+B defaults QQ JDK=41 Jackson=reject stream=reject
+B defaults QR== JDK=41 Jackson=41 stream=41
+B defaults QUJ= JDK=4142 Jackson=4142 stream=4142
+B defaults QQ==\n JDK=reject Jackson=41 stream=41
+B defaults Q Q= JDK=reject Jackson=reject stream=reject
+B exact padding/tail, signed values, null/empty, nested D/E/N, physical cap and pre-allocation checks passed
+B/U parallel=4x100 invalid/valid pairs

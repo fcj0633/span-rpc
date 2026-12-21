@@ -1,6 +1,6 @@
 # 技术实验总览
 
-按模块和具体技术问题查找实验。实验编号关联研究计划、开发任务及风险验证，具体结果以对应实验 README 为准。当前收录五组实验。
+按模块和具体技术问题查找实验。实验编号关联研究计划、开发任务及风险验证，具体结果以对应实验 README 为准。当前收录六组实验。
 
 | 模块 | 实验入口 | 原有编号 | 研究目的 | 状态 |
 |---|---|---|---|---|
@@ -9,6 +9,7 @@
 | 序列化 | [JSON 类型合同与资源限制](serialization/json-type-contract-and-limits/README.md) | D1-V2（A/B/C，S/A/K 专题） | 类型规则、对象绑定对照及过程保护 | 基础值、数组及容器专题局部通过 |
 | 序列化 | [普通 DTO 属性解析与绑定](serialization/dto-property-binding/README.md) | V2-02（P/G/B/C/T/H/R） | 属性发现、泛型继承、有限类型闭包和嵌套对象恢复 | H/R 及 T 元数据路径局部通过，细则待评审 |
 | 序列化 | [格式与对象映射对照](serialization/format-and-mapping-comparison/README.md) | V2-FORMAT | JSON、CBOR、Kryo 行为及局部性能比较 | 专项研究完成，细则待评审 |
+| 序列化 | [UTF-8 与 byte[] 表示对照](serialization/utf8-and-byte-array-representation/README.md) | V2-02 表示专项 | 严格输入、数字数组与 Base64、边界及局部性能 | 30 组测量完成，细则待评审 |
 
 ## 推荐阅读顺序
 
@@ -19,10 +20,11 @@ flowchart TD
     C --> D["普通 DTO 属性解析与绑定"]
     C --> E["格式与对象映射对照"]
     D --> F["类型合同与详细设计后续评审"]
-    E --> F
+    E --> G["严格 UTF-8 与 byte[] 表示"]
+    G --> F
 ```
 
-理解服务方法的可信声明后，阅读类型适配，再结合 JSON 类型规则和 DTO 绑定，最后参考格式专题的候选方案比较。当前序列化剩余验证与阶段安排见[D1-V2 任务](../../04-development/tasks/D1-V2-序列化验证.md#11-格式评审后的验证计划)。
+理解服务方法的可信声明后，阅读类型适配，再结合 JSON 类型规则和 DTO 绑定，最后结合格式专题比较及 UTF-8/byte[] 表示专项。当前序列化剩余验证与阶段安排见[D1-V2 任务](../../04-development/tasks/D1-V2-序列化验证.md#11-格式评审后的验证计划)。
 
 ## 实验组织与命名
 
