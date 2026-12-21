@@ -8,7 +8,7 @@
 | [02-architecture](02-architecture/README.md) | 系统概要设计、模块职责依赖、核心流程 | H3~H7推荐方案已形成；H8最终复核完成，DEV-PLAN-01已完成 |
 | [03-design](03-design/README.md) | 模块详细设计、设计依赖及准入 | 工程、服务模型与本地目录已通过局部验收，[序列化总体路线](03-design/06A-序列化总体技术路线评审.md)已确认，[普通 DTO](03-design/06B-普通DTO与属性绑定设计.md)待评审 |
 | [04-development](04-development/README.md) | 开发路线、任务及准入 | D0-01、D1-01、[D1-02](04-development/tasks/D1-02-可信方法目录与声明类型.md#4-实施记录)已完成 |
-| [05-testing](05-testing/README.md) | 实际技术验证及后续测试报告 | [实验总览](05-testing/experiments/README.md)收录服务模型与五组序列化研究，V2 仍待完整验证 |
+| [05-testing](05-testing/README.md) | 实际技术验证及后续测试报告 | [实验总览](05-testing/experiments/README.md)收录服务模型与六组序列化研究，V2 仍待完整验证 |
 | [06-decisions](06-decisions/技术决策记录.md) | 重要技术及需求决策 | D01–D18 及 CR-001~072 已记录，OPEN-01~14 剩余细节待确定 |
 | 07-guides | 快速开始、配置、扩展指南 | 随可用版本补充 |
 
