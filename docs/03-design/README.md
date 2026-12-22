@@ -16,11 +16,11 @@
 | 03~05 基础模型设计 | 错误、配置、时间及生命周期 | 随D1开展 |
 | [06-RPC协议与序列化设计](06-RPC协议与序列化设计.md) | 可信类型、流式 JSON、消息体、失败与资源保护 | [D1-V2 局部实验](../05-testing/experiments/serialization/json-type-contract-and-limits/README.md)已执行，总体路线已确认，帧及交接未定稿 |
 | [06A-序列化总体技术路线评审](06A-序列化总体技术路线评审.md) | TypeShape 与转换计划、Core 和 Databind 对照、P0 职责及简化 | [对照实验](../05-testing/experiments/serialization/json-type-contract-and-limits/路线评审对照.md)完成，总体路线已确认 |
-| [06B-普通DTO与属性绑定设计](06B-普通DTO与属性绑定设计.md) | Bean 支持边界、属性解析、泛型及对象绑定 | [V2-02 隔离实验](../05-testing/experiments/serialization/dto-property-binding/README.md)H/R 及 T 新元数据路径局部通过，继承与递归候选已细化，DTO 细则待评审 |
+| [06B-普通DTO与属性绑定设计](06B-普通DTO与属性绑定设计.md) | Bean 支持边界、属性解析、泛型及对象绑定 | [V2-02 隔离实验](../05-testing/experiments/serialization/dto-property-binding/README.md)H/R 及 T 新元数据路径局部通过，06H 已确认，D2-SER-01 属性准备局部验收通过 |
 | [06C-序列化格式与对象映射专项评审](06C-序列化格式与对象映射专项评审.md) | 放开默认格式前提，比较 Jackson JSON、CBOR、Kryo | [V2-FORMAT 局部实验及 JMH](../05-testing/experiments/serialization/format-and-mapping-comparison/README.md)完成，推荐意见待复核 |
 | [06D-基础类型与容器绑定设计](06D-基础类型与容器绑定设计.md) | 标量、数组、集合、数值语义、共同合同及 JSON 表示 | [S/A/K 专题](../05-testing/experiments/serialization/json-type-contract-and-limits/README.md#5-sak-基础值数组与容器合同)局部通过，类型边界与具体集合候选待评审 |
 | [06E-UTF8输入与字节数组表示专项设计](06E-UTF8输入与字节数组表示专项设计.md) | 严格 UTF-8 路径、Base64、资源预算及性能测量 | [专项实验](../05-testing/experiments/serialization/utf8-and-byte-array-representation/README.md)与 30 组 JMH 已完成，推荐表示及阈值待评审 |
-| [06F-方法级多视图与计划准备设计](06F-方法级多视图与计划准备设计.md) | 逐槽声明合并、协变投影、桥接入口、混合接口与准备事务 | [V2-03 M1～M12 实验](../05-testing/experiments/serialization/method-plan-resolution/README.md)局部通过，范围和失败时点待评审 |
+| [06F-方法级多视图与计划准备设计](06F-方法级多视图与计划准备设计.md) | 逐槽声明合并、协变投影、桥接入口、混合接口与准备事务 | [V2-03 M1～M12 实验](../05-testing/experiments/serialization/method-plan-resolution/README.md)局部通过，[D2-SER-01](../04-development/tasks/D2-SER-序列化实施任务组.md#21-实施与验收记录) 生产准备机制已验收 |
 | [06G-序列化资源保护与替换机制设计](06G-序列化资源保护与替换机制设计.md) | 统一预算、组合限额、缓冲增长及所有权、异常停止、BodyCodec 共同合同 | [V2-04 R1～R5](../05-testing/experiments/serialization/resource-budgets-and-codec-replacement/README.md)局部验证，实例容量及传输合同仍待证 |
 | [06H-序列化实施合同与准入评审](06H-序列化实施合同与准入评审.md) | **序列化总体实施评审入口**，统一类型表、接口、资源机制、剩余验证及审批 | V2-05 推荐已获确认，[D1-02A目录补强](../04-development/tasks/D1-02A-可信方法目录有界准备补强.md)局部验收通过，[D2-SER任务组](../04-development/tasks/D2-SER-序列化实施任务组.md)按相关证据及授权推进 |
 | 07~14 核心模块设计 | 网络、调用、连接、服务端、代理、发现、选择、资源 | 按合同与证据逐步形成 |

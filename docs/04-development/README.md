@@ -70,6 +70,8 @@ flowchart TD
 | D1-01 | 已完成 | [六项局部验收通过](tasks/D1-01-服务身份与方法描述.md#7-实施记录)，覆盖身份、签名和单方法描述 |
 | D1-02 | 已完成 | [SVC-A01～SVC-A07 全部通过](tasks/D1-02-可信方法目录与声明类型.md#4-实施记录)，覆盖本地目录、泛型解析、桥接映射和绑定准备 |
 | [D1-02A](tasks/D1-02A-可信方法目录有界准备补强.md) | 已通过局部验收 | V2-05 Q7 目录前置泛型逻辑展开缺口已补强，[02 §13](../03-design/02-服务身份与方法模型.md#13-d1-02a-可信方法目录有界准备补强) 已补充有界准备机制及验收 |
+| [D2-SER-01](tasks/D2-SER-序列化实施任务组.md#21-实施与验收记录) | 已通过局部验收 | 可信方法计划、泛型及多视图合并、DTO 属性闭包、共享准备预算，SER01-A01～06通过 |
+| [D2-SER-02](tasks/D2-SER-序列化实施任务组.md#3-d2-ser-02-单次预算与受限载体) | 下一实施任务，待明确授权 | 单次 Operation 预算、受限输入输出及容量归属，使用01已交付的 StructureLimits 值合同 |
 | D1-03~05 | 待实施 | 依各自设计、任务和技术证据前置 |
 | D1-V2 | 进行中 | [总体路线](../03-design/06A-序列化总体技术路线评审.md)已确认，[格式专项](../03-design/06C-序列化格式与对象映射专项评审.md)后已制定[验证计划](tasks/D1-V2-序列化验证.md#11-格式评审后的验证计划)，[单视图 DTO 贯通实验](../05-testing/experiments/serialization/dto-property-binding/README.md#5-t--从方法目录到嵌套对象)局部通过，继承属性及递归类型 [H/R 组](../05-testing/experiments/serialization/dto-property-binding/README.md#6-h--继承泛型及桥接) 已补证，[S/A/K 基础值与容器合同](../05-testing/experiments/serialization/json-type-contract-and-limits/README.md#5-sak-基础值数组与容器合同)局部通过，[UTF-8 与 byte[] 表示专项](../05-testing/experiments/serialization/utf8-and-byte-array-representation/README.md)完成，[V2-03 多视图及准备机制](../03-design/06F-方法级多视图与计划准备设计.md)已有局部证据，[V2-04 过程保护与替换机制](../03-design/06G-序列化资源保护与替换机制设计.md)局部通过，[V2-05 综合实施合同](../03-design/06H-序列化实施合同与准入评审.md)推荐获确认，[D1-02A目录补强](tasks/D1-02A-可信方法目录有界准备补强.md)局部验收通过，[D2-SER实施任务组](tasks/D2-SER-序列化实施任务组.md)按准入推进，实例容量/运输仍待证 |
 | D1.5-G1~G3 | 待验证 | 依各自基础模型及运行环境 |

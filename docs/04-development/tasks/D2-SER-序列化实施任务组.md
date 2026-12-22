@@ -1,6 +1,6 @@
-# D2 序列化实施任务组（候选，待准入）
+# D2 序列化实施任务组
 
-2026-12-22 · 需求1.10 / Java21 · 输入 [648f810](https://github.com/fcj0633/span-rpc/commit/648f810bdf62091c56a5aa4b04d2e840861c4c8d)。按 [06H 综合实施合同](../../03-design/06H-序列化实施合同与准入评审.md) 和 [设计准入规则](../../03-design/00-详细设计计划.md) 拆分 D2 序列化任务。D0-01、D1-01/02 已有生产模型；D1-V2-01～04 局部研究、V2-05 评审建议已形成，负责人已确认按推荐进行。当前下列任务仍待各自证据与明确实施授权。各任务的验证门槛独立，真实跨模块风险仍按 [共享合同](../../02-architecture/08-跨模块关键合同与验证门槛.md)。不修改需求、优先级和 ACC/PERF 编号。本文件是任务分工及进入/退出判据，不复制详细设计。
+2026-12-22 · 需求1.10 / Java21 · 输入 [648f810](https://github.com/fcj0633/span-rpc/commit/648f810bdf62091c56a5aa4b04d2e840861c4c8d)。按 [06H 综合实施合同](../../03-design/06H-序列化实施合同与准入评审.md) 和 [设计准入规则](../../03-design/00-详细设计计划.md) 拆分 D2 序列化任务。D0-01、D1-01/02 已有生产模型；D1-V2-01～04 局部研究、V2-05 评审建议已形成，负责人已确认按推荐进行。D2-SER-01 已通过生产局部验收，后续任务依各自证据与明确实施授权推进。各任务的验证门槛独立，真实跨模块风险仍按 [共享合同](../../02-architecture/08-跨模块关键合同与验证门槛.md)。不修改需求、优先级和 ACC/PERF 编号。本文件是任务分工及进入/退出判据，不复制详细设计。
 
 ## 1. 顺序与依赖
 
@@ -21,7 +21,7 @@ flowchart TD
 
 | 任务 | 入口准入 | 预计交付 | 完成范围 |
 |---|---|---|---|
-| D2-SER-01 | 负责人确认06H §2～4及准备限额；确认对应工作输入边界 | 已准备 MethodPlan/BeanIndex、PlanEntry、准备期预算、属性描述和本地测试 | 独立类型与元数据合同，不代表真实序列化完成 |
+| D2-SER-01（局部验收通过） | 负责人确认06H §2～4及准备限额，D1-02A 已验收，已明确授权编码 | MethodPlan/BeanIndex、PlanEntry、统一准备预算、属性描述和本地测试已交付 | 独立类型与元数据合同，真实值转换留03 |
 | D2-SER-02 | 负责人确认06H §5/7 局部预算、载体及所有权候选 | StructureLimits、Operation、限长输入输出及配额失败测试 | 独立载体与预算，测试配额不替代实例接纳 |
 | D2-SER-03 | 01/02 通过，固定生产实验版、确认值/词法及 Reader 方案 | Jackson Core 请求/返回值完整读写机制、类型矩阵、库暂存补证 | 核心内部可验证默认业务体能力；保护包络有实际证据前不得标整模块通过 |
 | D2-SER-04 | 03 通过；D1-03/04/05 适用合同已就绪 | BodyCodec 全六向、受控 ErrorBody、组件装配/替换测试 | 中立替换合同及组件失败，实际网络仍留05 |
@@ -49,6 +49,30 @@ flowchart TD
 | 并行读取、独立目录 | 冻结元数据不串用，不存在全局业务实例缓存 |
 
 命令为 mvn -pl span-rpc-core -am clean test 及相关 V2-02/03/04/Q 探针；根工程 clean verify。输出实际用例、失败位置、准备工作和实现诊断。核心代码只提交本任务，不引 Jackson、不修改帧或代理。不通过的合法声明保留反例，回到06H评审，不能临时放开/缩减类型合同。
+
+### 2.1 实施与验收记录
+
+2026-12-22，负责人明确授权 D2-SER-01，输入基线 [71b7b5a](https://github.com/fcj0633/span-rpc/commit/71b7b5a892e2c17f41dbe827991edc6ba7fb9a6f)，master 工作树干净，Oracle JDK21.0.10、Maven 3.9.14。按06H §2～4、5、7.1和06B/06F执行已确认的类型候选。新增 core 的 codec 包，依赖现有 MethodCatalog/ServiceMethod/TypeShape 及 JDK。
+
+- PlanPreparer 一次准备共享 PrepareBudget，MethodMerge 逐槽选取实际完整声明，ShapeResolver 负责有限泛型替换、祖先环境及协变投影。ValueTypes 分类先于普通 Bean 准入，并核对固定恢复类对真实擦除槽的兼容性。
+- BeanPreparer 使用公开有效访问器、声明位置桥接证明、可见注解冲突检查及 publicLookup 固定元数句柄。BeanAccess、PropertySlot、BeanIndex、MethodPlan 为冻结只读元数据，准备不调用业务访问器或构造器。
+- 每个方法独立暂存闭包；明确 Unsupported 丢弃其新增 Bean 元数据，失败尝试继续占用统一预算。成功方法共享完整闭包，整体失败（PREPARE_LIMIT/INTERNAL/NO_READY）无返回的部分计划。结构键表以预检后 hash 分桶，每个实际形状比较先扣双方逻辑树；冻结后仅保留不可变桶，不持有预算。
+- PrepareLimits 默认 64/4096/256/65536。当前递归实现接受深度1～64的小限额测试输入，其他计数可用零测试拒绝。StructureLimits 仅交付约定的不可变值合同供静态属性名称校验（含零文本边界），单次 Operation、输入输出及实例配置仍分别在02及D1-04完成。
+
+| 局部验收 | 操作、实际结果及证据 | 结论 |
+|---|---|---|
+| SER01-A01 多视图及真实键 | PlanPreparerTest 验证 Split 双父顺序、raw/typed DTO及数组、协变投影、上下界、Collection/Object/Number宽返回、独立真实重载和桥接别名；不变性、raw覆盖、unchecked、唯一不支持窄返回受控拒绝。全部八种基本/包装类型、String、Enum、数组、八种集合声明准备成功，非法 Map 键、方法变量、Void、通配符独立拒绝 | 通过 |
+| SER01-A02 DTO 属性及递归 | BeanPreparationTest 验证12种正常继承/桥接/默认访问器组合，实际句柄构造/读写正确，明确属性歧义、泛型遮蔽、raw父类、非静态owner、资源族、公开实例字段、record、私有构造和可见 Transient 拒绝。URL/id 精确顺序及查找、静态字符限额3通过/2及0拒绝，准备调用计数0。Node、自/互递归及交替实参闭包具备完整回指；线性及指数增长在默认预算下整体 PREPARE_LIMIT | 通过 |
+| SER01-A03 类加载及模块 | PreparationBoundaryTest 真实编译并加载同名类，两独立加载器的 Bean 形状不等、计划和外来 Method 不串用；隔离依赖中本地模拟 Jackson 注解及直接组合标记可见时拒绝，缺失注解依赖时允许对应普通 Bean，重现 Q2 的可见性限制。真实 JPMS 模块无条件导出包准备成功，定向导出及未导出包均 ACCESS 拒绝；真实缺失 getter 类型依赖在已有成功方法后触发 INTERNAL，未返回部分目录 | 通过 |
+| SER01-A04 累计及组合预算 | 同目录测量 Mixed、WideFirst、DTO Api，实际工作711/1409/3591（一次最终 core 测试），以测得值恰好通过且剩余0、少1整体拒绝。形状深度4通过/3拒绝，失败形状计数1拒绝/2通过；真实 TypeVariable 同 hash 不同键的两次结构比较均计量。实际编译256属性 Bean 消费9318工作单位通过，257属性拒绝。真实12层二叉泛型闭包4095个 Bean 形状加1个 String，在测试 work=100000000 时消费40313943、maxShapes=4096通过/4095拒绝；默认65536先触发工作拒绝。工作量随实际排序比较次数可能小幅变化，恰好/少1以同一目录测量值为准 | 通过 |
+| SER01-A05 事务及并发 | 混合接口失败方法新增的 Broken、Orphan、Cell<String> 均未进入已冻结 BeanIndex；成功 Cell<Long> 计划共享唯一索引，void、多参数、变参正确，原目录真实键逐项保留。全部不支持 NO_READY，整体故障后合法目录重新准备成功，400次四线程并行只读正常和不支持查找通过；独立准备索引不共享且冻结集合不可修改 | 通过 |
+| SER01-A06 回归及构建 | Core 与根工程 52项 JUnit（原37项及新增15项），0失败/0错误/0跳过；V2-02 P/G/B/C/T/H/R、V2-03 M1～M12、V2-04 R1～R5、Q1～Q7 脚本全部退出0。根工程4模块 SUCCESS，原两个空 JAR 警告保留 | 通过 |
+
+生产测试位于 span-rpc-core/src/test/java/edu/swu/fcj/spanrpc/codec 的 PlanPreparerTest、BeanPreparationTest、PreparationBoundaryTest。最后一组使用 JDK JavaCompiler 实际编译属性数、泛型闭包、隔离类加载及命名模块 fixture；不引生产第三方依赖。历史 Q3 相等、Q5 逻辑 EOF、Q6 库诊断以及 R2～R5 的结果仍属独立实验，生产业务值转换由03继续验证。
+
+实际执行 mvn -B -ntp -pl span-rpc-core -am clean test、mvn -B -ntp clean verify，以及 docs/05-testing/experiments/serialization 下 dto-property-binding、method-plan-resolution、resource-budgets-and-codec-replacement、contract-review-boundaries 的 run.ps1。
+
+局部验收通过。4096 是不同尝试形状的独立上限，默认工作65536对复杂闭包通常更早生效，高工作测试值仅用于隔离形状上限的真实测试。model 与 codec 各自显式工作上限65536，组合计量上界131072；实际 JDK 反射内部分配、字符串及整数键集合操作、真实实例元数据保有量和 CPU/堆包络仍需相应阶段验证。未执行生产 JSON、Operation、真实传输、全实例容量、完整 ACC/PERF 或 JMH；V2/REV-074/075、AR-01～03仍按原门槛。下一任务 D2-SER-02 依已确认的06H §5/7及独立授权实施。
 
 ## 3. D2-SER-02 单次预算与受限载体
 
@@ -109,4 +133,4 @@ flowchart TD
 
 ## 7. 每项任务交付方式
 
-每项实施前核对对应已评审设计/证据及明确授权；生产修改仅限该项文件、依赖和测试，采用 Java21，保留既有模型行为。记录实际命令、版本、正反例、边界、异常、并发适用场景及证据、未执行项和阻塞。按 AGENTS.md 一次逻辑任务一次中文提交，推送并核对远端 SHA；下一任务依实际通过的前置启动。当前仅完成候选任务拆分，尚无实施指令、生产编码或正式验收。
+每项实施前核对对应已评审设计/证据及明确授权；生产修改仅限该项文件、依赖和测试，采用 Java21，保留既有模型行为。记录实际命令、版本、正反例、边界、异常、并发适用场景及证据、未执行项和阻塞。按 AGENTS.md 一次逻辑任务一次中文提交，推送并核对远端 SHA；下一任务依实际通过的前置启动。D2-SER-01 已通过生产局部验收（§2.1），后续任务按各自门槛推进。
