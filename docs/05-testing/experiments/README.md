@@ -1,6 +1,6 @@
 # 技术实验总览
 
-按模块和具体技术问题查找实验。实验编号关联研究计划、开发任务及风险验证，具体结果以对应实验 README 为准。当前收录九组实验。
+按模块和具体技术问题查找实验。实验编号关联研究计划、开发任务及风险验证，具体结果以对应实验 README 为准。当前收录十组实验。
 
 | 模块 | 实验入口 | 原有编号 | 研究目的 | 状态 |
 |---|---|---|---|---|
@@ -12,6 +12,7 @@
 | 序列化 | [UTF-8 与 byte[] 表示对照](serialization/utf8-and-byte-array-representation/README.md) | V2-02 表示专项 | 严格输入、数字数组与 Base64、边界及局部性能 | 30 组测量完成，细则待评审 |
 | 序列化 | [方法级多视图与 MethodPlan 准备](serialization/method-plan-resolution/README.md) | V2-03（M1～M12） | 泛型合并、返回投影、桥接、混合方法与共享 BeanIndex | 局部通过，兼容范围及失败时点待评审 |
 | 序列化 | [过程资源保护与序列化替换](serialization/resource-budgets-and-codec-replacement/README.md) | V2-04（R1～R5） | 统一准备计数、组合限额、缓冲容量/交接、替代件、库暂存 | 局部通过，实例真实容量及传输待验证 |
+| 调用 | [错误模型、受控错误体及执行证据](invocation/error-model-and-execution-evidence/README.md) | D1-03 E1～E3 | 错误体、反射异常来源、中断、执行证据与累计摘要 | 局部探针通过，候选待确认 |
 | 序列化 | [共同合同复核边界](serialization/contract-review-boundaries/README.md) | V2-05（Q1～Q7） | ClassLoader、注解依赖、相等、资源类型、预读/诊断与目录泛型膨胀 | 专项研究完成，Q7 目录前置补强已通过局部复验 |
 
 ## 推荐阅读顺序
@@ -36,7 +37,7 @@ flowchart TD
 
 统一使用 `experiments/<module>/<research-topic>/`。模块和实验主题使用小写英文语义名称，单词之间用连字符。每组实验以中文 README 为阅读入口，说明实验编号、关联任务、研究问题、文件用途、版本、运行命令、预期、实际结果和适用局限。Java 实验类采用 PascalCase，文件名与类名一致。运行脚本使用 `run.ps1` 等常规名称。原始数据以描述内容的文件名归档，构建产物使用被 Git 忽略的 `target/`。正式源码及依赖准入按项目开发约束执行。
 
-现有模块目录为 `service-model` 和 `serialization`。后续可随技术验证的实际开展建立 `transport`、`registry-discovery`、`invocation`、`resource-protection`、`lifecycle` 等模块目录。每个实验的任务和子实验编号继续用于证据索引。
+现有模块目录为 `service-model`、`serialization` 和 `invocation`。后续可随技术验证的实际开展建立 `transport`、`registry-discovery`、`resource-protection`、`lifecycle` 等模块目录。每个实验的任务和子实验编号继续用于证据索引。
 
 ## 目录迁移记录
 
