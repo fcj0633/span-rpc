@@ -22,7 +22,7 @@
 | [06E-UTF8输入与字节数组表示专项设计](06E-UTF8输入与字节数组表示专项设计.md) | 严格 UTF-8 路径、Base64、资源预算及性能测量 | [专项实验](../05-testing/experiments/serialization/utf8-and-byte-array-representation/README.md)与 30 组 JMH 已完成，推荐表示及阈值待评审 |
 | [06F-方法级多视图与计划准备设计](06F-方法级多视图与计划准备设计.md) | 逐槽声明合并、协变投影、桥接入口、混合接口与准备事务 | [V2-03 M1～M12 实验](../05-testing/experiments/serialization/method-plan-resolution/README.md)局部通过，范围和失败时点待评审 |
 | [06G-序列化资源保护与替换机制设计](06G-序列化资源保护与替换机制设计.md) | 统一预算、组合限额、缓冲增长及所有权、异常停止、BodyCodec 共同合同 | [V2-04 R1～R5](../05-testing/experiments/serialization/resource-budgets-and-codec-replacement/README.md)局部验证，实例容量及传输合同仍待证 |
-| [06H-序列化实施合同与准入评审](06H-序列化实施合同与准入评审.md) | **序列化总体实施评审入口**，统一类型表、接口、资源机制、剩余验证及审批 | V2-05 建议完成，[Q1～Q7](../05-testing/experiments/serialization/contract-review-boundaries/README.md)局部通过，[D2-SER任务组](../04-development/tasks/D2-SER-序列化实施任务组.md)候选待确认及授权 |
+| [06H-序列化实施合同与准入评审](06H-序列化实施合同与准入评审.md) | **序列化总体实施评审入口**，统一类型表、接口、资源机制、剩余验证及审批 | V2-05 推荐已获确认，[D1-02A目录补强](../04-development/tasks/D1-02A-可信方法目录有界准备补强.md)待编码授权，[D2-SER任务组](../04-development/tasks/D2-SER-序列化实施任务组.md)按相关证据及授权推进 |
 | 07~14 核心模块设计 | 网络、调用、连接、服务端、代理、发现、选择、资源 | 按合同与证据逐步形成 |
 | 15 P1扩展设计 | P1异步、重试、治理及扩展集成 | P0稳定后分批 |
 
