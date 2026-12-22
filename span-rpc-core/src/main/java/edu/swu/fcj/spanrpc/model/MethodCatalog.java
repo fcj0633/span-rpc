@@ -23,15 +23,20 @@ public final class MethodCatalog {
     private MethodCatalog(ServiceIdentity identity, Class<?> serviceInterface, Builder builder) {
         this.identity = identity;
         this.serviceInterface = serviceInterface;
+        builder.budget.charge((long) builder.wire.size() + builder.local.size());
         wireIndex = Map.copyOf(builder.wire);
         localIndex = Map.copyOf(builder.local);
     }
 
     /** 仅检查本地声明。没有有效业务方法、声明冲突或反射失败时整体拒绝。 */
     public static MethodCatalog inspect(Class<?> serviceInterface) {
+        return inspect(serviceInterface, new DirectoryBudget());
+    }
+
+    static MethodCatalog inspect(Class<?> serviceInterface, DirectoryBudget budget) {
         ServiceIdentity identity = ServiceIdentity.of(serviceInterface);
         try {
-            Builder builder = new Builder(serviceInterface);
+            Builder builder = new Builder(serviceInterface, budget);
             builder.indexBusinessMethods();
             builder.indexLocalAliases();
             return new MethodCatalog(identity, serviceInterface, builder);
@@ -92,9 +97,9 @@ public final class MethodCatalog {
     private static final class Builder {
         private static final Comparator<Method> DECLARATION_ORDER = Comparator
                 .comparing((Method m) -> m.getDeclaringClass().getName())
-                .thenComparing(m -> m.getReturnType().getName())
-                .thenComparing(Method::toGenericString);
+                .thenComparing(m -> m.getReturnType().getName());
 
+        private final DirectoryBudget budget;
         private final InterfaceTypeResolver resolver;
         private final Map<Class<?>, InterfaceTypeResolver> bridgeContexts = new HashMap<>();
         private final Set<Method> effective;
@@ -102,24 +107,35 @@ public final class MethodCatalog {
         private final Map<MethodSignature, ServiceMethod> wire = new HashMap<>();
         private final Map<Method, ServiceMethod> local = new HashMap<>();
 
-        private Builder(Class<?> root) {
-            resolver = InterfaceTypeResolver.inspect(root);
+        private Builder(Class<?> root, DirectoryBudget budget) {
+            this.budget = budget;
+            resolver = InterfaceTypeResolver.inspect(root, budget);
             bridgeContexts.put(root, resolver);
-            effective = new HashSet<>(List.of(root.getMethods()));
+            Method[] methods = root.getMethods();
+            budget.charge(methods.length);
+            effective = new HashSet<>(List.of(methods));
             realMembers = effective.stream().filter(MethodCatalog::realDeclaration).toList();
         }
 
         private void indexBusinessMethods() {
-            var groups = realMembers.stream().collect(Collectors.groupingBy(MethodSignature::from));
+            var groups = realMembers.stream().collect(Collectors.groupingBy(method -> {
+                budget.charge(1L + method.getParameterCount());
+                return MethodSignature.from(method);
+            }));
             groups.forEach((signature, members) -> {
+                budget.charge(members.size());
                 if (members.stream().anyMatch(Method::isDefault)) {
                     if (members.stream().anyMatch(m -> Modifier.isAbstract(m.getModifiers()))) {
                         throw new IllegalArgumentException("Conflicting default and abstract methods for " + signature);
                     }
                     return;
                 }
-                members.sort(DECLARATION_ORDER);
-                ServiceMethod entry = new ServiceMethod(members.stream().map(resolver::resolve).toList());
+                members.sort((left, right) -> {
+                    budget.charge(1);
+                    int order = DECLARATION_ORDER.compare(left, right);
+                    return order != 0 ? order : budget.genericString(left).compareTo(budget.genericString(right));
+                });
+                ServiceMethod entry = new ServiceMethod(members.stream().map(resolver::resolve).toList(), budget);
                 wire.put(signature, entry);
                 members.forEach(method -> local.put(method, entry));
             });
@@ -131,16 +147,22 @@ public final class MethodCatalog {
         private void indexLocalAliases() {
             // 祖先声明仅用来证明覆盖关系。即使目标是 default，也要记住该来源，避免后续重新放行。
             List<Method> declarations = resolver.interfaces().stream()
-                    .flatMap(type -> Arrays.stream(type.getDeclaredMethods()))
+                    .flatMap(type -> {
+                        Method[] methods = type.getDeclaredMethods();
+                        budget.charge(methods.length);
+                        return Arrays.stream(methods);
+                    })
                     .filter(MethodCatalog::realDeclaration)
                     .toList();
             Map<Method, Optional<ServiceMethod>> bridgeOrigins = new HashMap<>();
             for (Method bridge : effective) {
+                budget.charge(1);
                 if (bridge.isBridge() && publicInstance(bridge)) {
                     indexBridge(bridge, declarations, bridgeOrigins);
                 }
             }
             for (Method ancestor : declarations) {
+                budget.charge(1);
                 if (effective.contains(ancestor) || !Modifier.isAbstract(ancestor.getModifiers())) {
                     continue;
                 }
@@ -156,7 +178,8 @@ public final class MethodCatalog {
                                  Map<Method, Optional<ServiceMethod>> bridgeOrigins) {
             Class<?> owner = bridge.getDeclaringClass();
             // 桥接的目标由声明它的接口确定。后代绑定可能让无关重载看起来具有相同参数。
-            var ownerResolver = bridgeContexts.computeIfAbsent(owner, InterfaceTypeResolver::inspect);
+            var ownerResolver = bridgeContexts.computeIfAbsent(owner, type -> InterfaceTypeResolver.inspect(type, budget));
+            budget.charge(declarations.size());
             List<Method> candidates = declarations.stream()
                     .filter(m -> m.getDeclaringClass() == owner && m.getName().equals(bridge.getName()))
                     .filter(m -> bridge.getReturnType().isAssignableFrom(m.getReturnType()))
@@ -164,6 +187,7 @@ public final class MethodCatalog {
             Set<Method> origins = new HashSet<>();
             Set<Method> targets = new HashSet<>();
             for (Method origin : declarations) {
+                budget.charge(1L + origin.getParameterCount() + bridge.getParameterCount());
                 if (!strictAncestor(origin.getDeclaringClass(), owner)
                         || !origin.getName().equals(bridge.getName())
                         || origin.getReturnType() != bridge.getReturnType()
@@ -171,6 +195,7 @@ public final class MethodCatalog {
                     continue;
                 }
                 for (Method candidate : candidates) {
+                    budget.charge(1);
                     if (ownerResolver.isSubsignature(candidate, origin)) {
                         origins.add(origin);
                         targets.add(candidate);
@@ -178,12 +203,13 @@ public final class MethodCatalog {
                 }
             }
             if (targets.size() != 1) {
-                throw new IllegalArgumentException("Cannot resolve bridge " + bridge + " to one target: " + targets);
+                throw new IllegalArgumentException("Cannot resolve bridge " + bridge.getName() + " to one target");
             }
             Method source = targets.iterator().next();
             Optional<ServiceMethod> entry = bridgeTarget(source);
             entry.ifPresent(value -> local.put(bridge, value));
             for (Method origin : origins) {
+                budget.charge(1);
                 Optional<ServiceMethod> previous = bridgeOrigins.putIfAbsent(origin, entry);
                 if (previous != null && !previous.equals(entry)) {
                     throw new IllegalArgumentException("Conflicting bridge targets for " + origin);
@@ -206,6 +232,7 @@ public final class MethodCatalog {
             Set<ServiceMethod> matches = new HashSet<>();
             boolean blocked = false;
             for (Method method : realMembers) {
+                budget.charge(1L + origin.getParameterCount() + method.getParameterCount());
                 if (!strictAncestor(origin.getDeclaringClass(), method.getDeclaringClass())
                         || !method.getName().equals(origin.getName())
                         || (requireSameKey && !Arrays.equals(origin.getParameterTypes(), method.getParameterTypes()))

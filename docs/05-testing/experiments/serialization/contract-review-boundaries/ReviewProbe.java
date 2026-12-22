@@ -168,12 +168,19 @@ public final class ReviewProbe {
         };
     }
     static void directoryBeforeBudget(){
-        var catalog=MethodCatalog.inspect(ReviewFixture.DeepService.class);
+        try {
+            MethodCatalog.inspect(ReviewFixture.DeepService.class);
+            throw new AssertionError("Q7 oversized directory returned");
+        } catch (IllegalArgumentException expected) {
+            check(expected.getMessage().equals("Directory work limit exceeded"), "Q7 work rejection");
+            System.out.println("Q7 deep directory rejected: "+expected.getMessage());
+        }
+        var catalog=MethodCatalog.inspect(ReviewFixture.SmallService.class);
         var shape=catalog.entries().values().iterator().next().canonicalView().returnType();
         Set<TypeShape> identity=Collections.newSetFromMap(new IdentityHashMap<>());
         long count=logicalSize(shape,identity);
-        check(count>65536 && identity.size()<100,"logical expansion before prepare budget");
-        System.out.printf("Q7 directory already built, shape logical occurrences=%d, distinct object identities=%d%n",count,identity.size());
+        check(count==22 && identity.size()==7,"small logical expansion preserved");
+        System.out.printf("Q7 small directory built, shape logical occurrences=%d, distinct object identities=%d%n",count,identity.size());
     }
     public static void main(String[] args)throws Exception{
         loaders();equality();stream();diagnostics();directoryBeforeBudget();

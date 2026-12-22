@@ -25,3 +25,16 @@
 | Q7 | 16层接口继承逐级将 T 替换为 Pair<T,T>，以实际 MethodCatalog.inspect 构建服务，之后计数结果形状逻辑展开和不同对象身份 | 目录正常建成，逻辑出现196606次，不同形状对象身份33个，已经超过拟定 codec 65536工作量。后置 PlanPreparer 不能约束此前的目录解析与递归比较，须补齐目录构建阶段预算 |
 
 Q1～Q7 达到观察判据。注解扫描、资源类别及 equals 规则属于设计评审输入，具体兼容范围待负责人确认。Q1 使用不同本地类加载器，并不表示支持不同 Java 类型版本自动兼容。样例绑定只覆盖一个 String 属性，不是完整 DTO 实现。Q3 源对象不能满足推荐的基于传输状态稳定相等约定，框架必须拒绝重复恢复结果，而无法在准备期证明任意 equals/hashCode 语义。Q6 使用固定模拟标记，没有真实用户数据。Q7 的逻辑节点计数在 inspect 返回后执行，证明结构规模及预算前置缺口，不是 inspect 的确切 CPU/内存测量，也没有施加更大规模造成 OOM。未进行 JPMS 命名模块、真实 RPC、性能或正式 ACC 验收。
+
+## 3. D1-02A 补强后的复验
+
+2026-12-22，使用 Oracle JDK21.0.10、Jackson 2.21.10、原脚本（-Xmx64m）和实际补强后的 core 运行。上表保留首次实验历史证据。Q1～Q6 判据全部通过。Q7 当前预期为16层接口在 MethodCatalog.inspect 返回前拒绝，3层对照目录完整构建。
+
+实际退出0，Q7 输出如下。
+
+```text
+Q7 deep directory rejected: Directory work limit exceeded
+Q7 small directory built, shape logical occurrences=22, distinct object identities=7
+```
+
+目录前置工作量保护已取得生产局部证据。完整验收及剩余边界见 [D1-02A §5](../../../../04-development/tasks/D1-02A-可信方法目录有界准备补强.md#5-实施与验收记录)。

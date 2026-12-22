@@ -32,4 +32,5 @@ public final class ReviewFixture {
     public interface Level15<T> extends Level14<Pair<T,T>> {}
     public interface Level16<T> extends Level15<Pair<T,T>> {}
     public interface DeepService extends Level16<String> {}
+    public interface SmallService extends Level3<String> {}
 }

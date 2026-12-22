@@ -22,9 +22,10 @@ public final class ServiceMethod {
     private final List<DeclarationView> views;
 
     // 目录已按声明接口名、原返回类型名和泛型声明排序，平局时保留这个次序。
-    ServiceMethod(List<DeclarationView> orderedViews) {
+    ServiceMethod(List<DeclarationView> orderedViews, DirectoryBudget budget) {
+        budget.charge(orderedViews.size());
         views = List.copyOf(orderedViews);
-        canonicalView = chooseRepresentative(views);
+        canonicalView = chooseRepresentative(views, budget);
     }
 
     public MethodSignature signature() {
@@ -39,34 +40,39 @@ public final class ServiceMethod {
         return views;
     }
 
-    private static DeclarationView chooseRepresentative(List<DeclarationView> views) {
+    private static DeclarationView chooseRepresentative(List<DeclarationView> views, DirectoryBudget budget) {
         List<DeclarationView> compatible = views.stream()
-                .filter(candidate -> views.stream().allMatch(other ->
-                        contextReturn(other).isAssignableFrom(contextReturn(candidate))))
+                .filter(candidate -> views.stream().allMatch(other -> {
+                    budget.charge(1);
+                    return contextReturn(other, budget).isAssignableFrom(contextReturn(candidate, budget));
+                }))
                 .toList();
         if (compatible.isEmpty()) {
             throw new IllegalArgumentException("Conflicting return types for " + views.getFirst().descriptor().signature());
         }
-        int best = compatible.stream().mapToInt(ServiceMethod::completeness).max().orElseThrow();
-        List<DeclarationView> finalists = compatible.stream().filter(view -> completeness(view) == best).toList();
+        int best = compatible.stream().mapToInt(view -> completeness(view, budget)).max().orElseThrow();
+        List<DeclarationView> finalists = compatible.stream().filter(view -> completeness(view, budget) == best).toList();
         return finalists.stream()
-                .filter(candidate -> finalists.stream().allMatch(other ->
-                        other.descriptor().returnType().isAssignableFrom(candidate.descriptor().returnType())))
+                .filter(candidate -> finalists.stream().allMatch(other -> {
+                    budget.charge(1);
+                    return other.descriptor().returnType().isAssignableFrom(candidate.descriptor().returnType());
+                }))
                 .findFirst()
                 .orElse(finalists.getFirst());
     }
 
-    private static Class<?> contextReturn(DeclarationView view) {
-        Class<?> resolved = concreteErasure(view.returnType());
+    private static Class<?> contextReturn(DeclarationView view, DirectoryBudget budget) {
+        Class<?> resolved = concreteErasure(view.returnType(), budget, 1);
         return resolved != null ? resolved : view.descriptor().returnType();
     }
 
-    private static Class<?> concreteErasure(TypeShape type) {
+    private static Class<?> concreteErasure(TypeShape type, DirectoryBudget budget, int depth) {
+        budget.visit(depth);
         return switch (type) {
             case TypeShape.Named named -> named.type();
             case TypeShape.Parameterized parameterized -> parameterized.rawClass();
             case TypeShape.Array array -> {
-                Class<?> component = concreteErasure(array.component());
+                Class<?> component = concreteErasure(array.component(), budget, depth + 1);
                 yield component == null ? null : component.arrayType();
             }
             case TypeShape.Variable ignored -> null;
@@ -74,9 +80,12 @@ public final class ServiceMethod {
         };
     }
 
-    private static int completeness(DeclarationView view) {
+    private static int completeness(DeclarationView view, DirectoryBudget budget) {
+        budget.inspect(view.returnType(), 1);
         int count = complete(view.returnType()) ? 1 : 0;
+        budget.charge(view.parameterTypes().size());
         for (TypeShape parameter : view.parameterTypes()) {
+            budget.inspect(parameter, 1);
             if (complete(parameter)) {
                 count++;
             }
