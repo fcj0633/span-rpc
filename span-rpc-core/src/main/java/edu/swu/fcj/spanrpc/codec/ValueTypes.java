@@ -13,8 +13,8 @@ import java.util.*;
 import java.util.concurrent.*;
 
 /** 已批准的有限声明分类及固定恢复类。 */
-final class ValueTypes {
-    enum Kind { SCALAR, ARRAY, LIST, SET, MAP, BEAN }
+public final class ValueTypes {
+    public enum Kind { SCALAR, ARRAY, LIST, SET, MAP, BEAN }
 
     private static final Set<Class<?>> SCALARS = Set.of(
             boolean.class, Boolean.class, byte.class, Byte.class, short.class, Short.class,
@@ -29,18 +29,12 @@ final class ValueTypes {
             Iterable.class, Map.class);
 
     static Kind kind(TypeShape shape, Class<?> raw, PrepareBudget budget) {
-        if (shape instanceof TypeShape.Array) return Kind.ARRAY;
-        if (SCALARS.contains(raw) || raw.isEnum()) return Kind.SCALAR;
-        if (shape instanceof TypeShape.Parameterized p) {
-            if (LISTS.contains(raw)) return Kind.LIST;
-            if (SETS.contains(raw)) return Kind.SET;
-            if (MAPS.contains(raw)) {
-                if (!budget.same(new TypeShape.Named(String.class), p.arguments().getFirst())) {
-                    throw new UnsupportedShape(PlanReason.TYPE);
-                }
-                return Kind.MAP;
-            }
+        Kind kind = preparedKind(shape, raw);
+        if (kind == Kind.MAP && !budget.same(new TypeShape.Named(String.class),
+                ((TypeShape.Parameterized) shape).arguments().getFirst())) {
+            throw new UnsupportedShape(PlanReason.TYPE);
         }
+        if (kind != Kind.BEAN) return kind;
         String module = raw.getModule().getName();
         if (raw.isPrimitive() || raw.isInterface() || raw.isRecord() || Modifier.isAbstract(raw.getModifiers())
                 || raw.isAnonymousClass() || raw.isLocalClass() || raw.isHidden()
@@ -57,6 +51,30 @@ final class ValueTypes {
             if (!Modifier.isPublic(owner.getModifiers())) throw new UnsupportedShape(PlanReason.ACCESS);
         }
         return Kind.BEAN;
+    }
+
+    /** 仅消费已完成可信准备的形状；BEAN 必须在对应 BeanIndex 中存在。 */
+    public static Kind preparedKind(TypeShape shape, Class<?> raw) {
+        if (shape instanceof TypeShape.Array) return Kind.ARRAY;
+        if (SCALARS.contains(raw) || raw.isEnum()) return Kind.SCALAR;
+        if (shape instanceof TypeShape.Parameterized) {
+            if (LISTS.contains(raw)) return Kind.LIST;
+            if (SETS.contains(raw)) return Kind.SET;
+            if (MAPS.contains(raw)) return Kind.MAP;
+        }
+        return Kind.BEAN;
+    }
+
+    public static Class<?> erasure(TypeShape shape) {
+        return switch (shape) {
+            case TypeShape.Named n -> n.type();
+            case TypeShape.Parameterized p -> p.rawClass();
+            case TypeShape.Array a -> {
+                Class<?> component = erasure(a.component());
+                yield component == null ? null : component.arrayType();
+            }
+            default -> null;
+        };
     }
 
     static Class<?> recoveryClass(Class<?> declared) {

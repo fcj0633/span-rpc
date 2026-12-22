@@ -55,14 +55,7 @@ public final class BoundedSink implements AutoCloseable {
     }
 
     private static CodecFailure safeFailure(Operation operation, CodecFailure.Reason reason, Exception source) {
-        CodecFailure recorded = operation.failure(reason);
-        var failure = new CodecFailure(recorded.reason(), recorded.direction(), recorded.position());
-        // 只保留有限清理诊断；致命错误仍传播。
-        for (Throwable suppressed : source.getSuppressed()) {
-            if (suppressed instanceof Error fatal) throw fatal;
-        }
-        if (source.getSuppressed().length > 0) failure.addSuppressed(new IOException("Local cleanup failed"));
-        return failure;
+        return operation.failure(reason).safeCopy(source);
     }
 
     private final OutputStream view = new OutputStream() {

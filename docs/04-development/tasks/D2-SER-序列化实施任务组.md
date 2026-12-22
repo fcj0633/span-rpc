@@ -1,6 +1,6 @@
 # D2 序列化实施任务组
 
-2026-12-22 · 需求1.10 / Java21 · 输入 [648f810](https://github.com/fcj0633/span-rpc/commit/648f810bdf62091c56a5aa4b04d2e840861c4c8d)。按 [06H 综合实施合同](../../03-design/06H-序列化实施合同与准入评审.md) 和 [设计准入规则](../../03-design/00-详细设计计划.md) 拆分 D2 序列化任务。D0-01、D1-01/02 已有生产模型；D1-V2-01～04 局部研究、V2-05 评审建议已形成，负责人已确认按推荐进行。D2-SER-01/02 已通过生产局部验收，后续任务依各自证据与明确实施授权推进。各任务的验证门槛独立，真实跨模块风险仍按 [共享合同](../../02-architecture/08-跨模块关键合同与验证门槛.md)。不修改需求、优先级和 ACC/PERF 编号。本文件是任务分工及进入/退出判据，不复制详细设计。
+2026-12-22 · 需求1.10 / Java21 · 输入 [648f810](https://github.com/fcj0633/span-rpc/commit/648f810bdf62091c56a5aa4b04d2e840861c4c8d)。按 [06H 综合实施合同](../../03-design/06H-序列化实施合同与准入评审.md) 和 [设计准入规则](../../03-design/00-详细设计计划.md) 拆分 D2 序列化任务。D0-01、D1-01/02 已有生产模型；D1-V2-01～04 局部研究、V2-05 评审建议已形成，负责人已确认按推荐进行。D2-SER-01/02/03 已通过生产局部验收，后续任务依各自证据与明确实施授权推进。各任务的验证门槛独立，真实跨模块风险仍按 [共享合同](../../02-architecture/08-跨模块关键合同与验证门槛.md)。不修改需求、优先级和 ACC/PERF 编号。本文件是任务分工及进入/退出判据，不复制详细设计。
 
 ## 1. 顺序与依赖
 
@@ -23,7 +23,7 @@ flowchart TD
 |---|---|---|---|
 | D2-SER-01（局部验收通过） | 负责人确认06H §2～4及准备限额，D1-02A 已验收，已明确授权编码 | MethodPlan/BeanIndex、PlanEntry、统一准备预算、属性描述和本地测试已交付 | 独立类型与元数据合同，真实值转换留03 |
 | D2-SER-02（局部验收通过） | 负责人确认06H §5/7 局部预算、载体及所有权方案，已明确授权编码 | StructureLimits、Operation、限长输入输出、实际容量许可及配额失败测试已交付 | 独立载体与预算，实例接纳留相应任务 |
-| D2-SER-03 | 01/02 通过，固定生产实验版、确认值/词法及 Reader 方案 | Jackson Core 请求/返回值完整读写机制、类型矩阵、库暂存补证 | 核心内部可验证默认业务体能力；保护包络有实际证据前不得标整模块通过 |
+| D2-SER-03 | 01/02 通过，固定生产实验版、确认值/词法及 Reader 方案 | Jackson Core 请求/返回值完整读写机制、类型矩阵、库暂存补证 | 核心内部默认业务体局部验收通过；真实实例资源与全模块验收仍依后续门槛 |
 | D2-SER-04 | 03 通过；D1-03/04/05 适用合同已就绪 | BodyCodec 全六向、受控 ErrorBody、组件装配/替换测试 | 中立替换合同及组件失败，实际网络仍留05 |
 | D2-SER-05 | 04 通过；实际 D2 帧与 V3/G1/G3 适用合同已证，D3/D4 所需责任清楚 | 真实载体与资源接纳映射、容量/恢复/终态协作测试 | D2 协议及序列化相关真实局部验收，系统端到端另按计划 |
 
@@ -136,6 +136,27 @@ flowchart TD
 
 执行 mvn -pl span-rpc-core -am clean verify、依赖树、既有 V2-01～04与Q 实验及生产模块测试。历史 JMH 不作为本任务验收，若必要性能实验另预定参数和对照。真实实例容量及 ByteBuf 仍待集成，禁止提前开放默认角色运行或以测试配额替代生产配额。
 
+### 4.1 实施与验收记录
+
+2026-12-22，负责人明确授权实施，输入基线 [ae7b3ac](https://github.com/fcj0633/span-rpc/commit/ae7b3acd97d78089e1b38f8ccb2b9d898e598253)，Java 21.0.10、Maven 3.9.14。使用上一阶段的真实 MethodPlan、BeanIndex、Operation、BoundedInput 和 BoundedSink。生产增量集中于 codec/json：JsonValueCodec 提供四向入口及共享配置，JsonScalars/JsonBinary 实现精确标量，JsonValueReader/JsonValueWriter 按可信形状流式恢复/写入。复用原有类型分类与安全异常清理逻辑。
+
+版本复核：固定 Jackson Core 2.21.10（[2.21 LTS](https://github.com/FasterXML/jackson/wiki/Jackson-Release-2.21)、[补丁发布](https://github.com/FasterXML/jackson/wiki/Jackson-Release-2.21.10)），核对官方 [安全公告](https://github.com/FasterXML/jackson-core/security/advisories)，包括长字段名称散列碰撞 [CVE-2026-142547](https://github.com/FasterXML/jackson-core/security/advisories/GHSA-qfgh-52x5-cx93)，Reader 名称限制、非法 token 和数字正则修复均已包含。实际依赖树确认生产仅 Core，Databind 仍仅实验测试使用。工厂通过严格 REPORT Reader、拒绝 BOM、禁用名称驻留/规范化、自动关闭借用载体及跨操作 recycler 复用实现既定路径。源码审查与实测补证见 [06G §6.3](../../03-design/06G-序列化资源保护与替换机制设计.md#63-d2-ser-03-固定生产路径的分项包络与证据)。
+
+| 用例 | 实际操作及证据 | 结果 |
+|---|---|---|
+| SER03-A01 标量与输入 | JsonScalarTest：八类基本/包装、整数极值、300对有限随机浮点位模式/负零、全部 UTF-16 码元、Enum；非法数值、未知枚举、原始代理、过长/截断 UTF-8、BOM/UTF-16/32、1/2/3/7字节短读 | 通过 |
+| SER03-A02 容器 | JsonContainerTest：普通/泛型/多维数组、4096字节 Base64、规范填充及尾位、八种集合声明、Map 键和值及重复/奇数项、null/empty、节点与元素预算 | 通过 |
+| SER03-A03 方法计划 | JsonBeanTest、JsonContainerTest：真实准备的有序参数、零参/多参/变参、协变/桥接、准确返回类型、Unsupported 准备失败，void 不允许进入 VALUE，槽数及尾随根拒绝 | 通过 |
+| SER03-A04 DTO 与失败 | JsonBeanTest：继承泛型、实际类、递归、getter 每次出现一次、完整属性后构造、自然顺序 setter、缺失/重复/未知、循环、访问器敏感异常、Set 等价重复、失败不交付 | 通过 |
+| SER03-A05 组合与分配 | JsonCodecResourceTest：D/E/N/C/L/B 边界及少一，深度32/31和64/65，最大65536码元及超一、名称与分段数组、Base64、1 MiB 体段及少一、实际增长重叠、停止和关闭异常；收集库租/还及 JVM 单次分配观察 | 通过 |
+| SER03-A06 并发 | 四线程400对正常/故障转换及停止测试，工厂共享、每次 Operation 独立，全部实际 recycler 及容量许可归还 | 通过 |
+
+功能与资源用例新增20项。执行 `mvn -B -ntp -pl span-rpc-core -am clean verify`、`mvn -B -ntp clean verify`，91项测试全部通过（0失败、0错误、0跳过）；依赖树核对通过。实验复验：jackson-type-adaptation 5项 JUnit、json-type-contract-and-limits A/B/C/S/A/K、dto-property-binding P/G/B/C/T/H/R、method-plan-resolution M1～M12、resource-budgets-and-codec-replacement R1～R5、contract-review-boundaries Q1～Q7、utf8-and-byte-array-representation U/B、format-and-mapping-comparison 默认功能检查均通过。实验适配 POM 显式补 Core 编译依赖，以保持复用真实主源码的实验可构建。
+
+真实体段1048576字节在恰好限额下成功、少一拒绝，增长旧新容量峰1572864字节。65536个中文码元生成196610字节，输出峰393216。最大体段路径 recycler 初始租用峰16000字节，单一归还数组最大131072字节；长文本及名称路径观察到60726字节。四线程400对故障/正常及停止的 recycler 回收1202/1202，容量测试401次许可归还后在全额基线恢复。曾观察生成器内部写入失败后重新调用底层 flush，使库的缓冲归还步骤被跳过；关闭 FLUSH_PASSED_TO_STREAM 后复验租还归零，核心继续负责底层载体封存及关闭。固定源码的 S_library/R_values 分项上界和真实路径证据已补入06G §6.3，用参数化容量及数量界覆盖暂存与恢复；运行时布局、真实实例槽位及可信 DTO 浅对象大小需由 D1-04/G3 代入。
+
+**退出结论**　D2-SER-03 生产业务值四向局部验收通过。新的生产适配器内递归深度限定0～64（默认32），词法长度之外对目标数字转换固定≤32字符，覆盖全部已确认规范数值。实际实例接纳、ByteBuf、真实时间/终态、ERROR、完整六向 BodyCodec、受信替代件与端到端 ACC/PERF 继续按原门槛，历史 JMH 未重跑。D2-SER-04 尚需 D1-03/04/05 的适用合同和前置实现；优先开展 D1-03 错误模型设计及对应任务准入。
+
 ## 5. D2-SER-04 错误体、替换合同及角色装配验证
 
 **依据与边界**　EXT-01、ERR-01～04、PRO-05～08、TIME/LIFE 适用合同，ACC-04/06/22 子集；06H §5.2/5.3/6.2/7.3。03通过，D1-03错误分类/受控错误字段、D1-04配置快照及 D1-05 stop 语义就绪。实际帧与终态仍由后续独立任务。
@@ -154,4 +175,4 @@ flowchart TD
 
 ## 7. 每项任务交付方式
 
-每项实施前核对对应已评审设计/证据及明确授权；生产修改仅限该项文件、依赖和测试，采用 Java21，保留既有模型行为。记录实际命令、版本、正反例、边界、异常、并发适用场景及证据、未执行项和阻塞。按 AGENTS.md 一次逻辑任务一次中文提交，推送并核对远端 SHA；下一任务依实际通过的前置启动。D2-SER-01/02 已通过生产局部验收（§2.1/3.1），后续任务按各自门槛推进。
+每项实施前核对对应已评审设计/证据及明确授权；生产修改仅限该项文件、依赖和测试，采用 Java21，保留既有模型行为。记录实际命令、版本、正反例、边界、异常、并发适用场景及证据、未执行项和阻塞。按 AGENTS.md 一次逻辑任务一次中文提交，推送并核对远端 SHA；下一任务依实际通过的前置启动。D2-SER-01/02/03 已通过生产局部验收（§2.1/3.1/4.1），后续任务按各自门槛推进。

@@ -25,4 +25,14 @@ public final class CodecFailure extends IOException {
     public Reason reason() { return reason; }
     public Operation.Direction direction() { return direction; }
     public String position() { return position; }
+
+    /** 交付固定诊断，避免携带库或用户异常文本及关闭异常链。 */
+    public CodecFailure safeCopy(Throwable source) {
+        var result = new CodecFailure(reason, direction, position);
+        for (Throwable suppressed : source.getSuppressed()) {
+            if (suppressed instanceof Error fatal) throw fatal;
+        }
+        if (source.getSuppressed().length > 0) result.addSuppressed(new IOException("Local cleanup failed"));
+        return result;
+    }
 }

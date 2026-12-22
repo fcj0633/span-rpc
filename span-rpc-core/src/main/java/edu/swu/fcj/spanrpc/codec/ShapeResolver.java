@@ -13,19 +13,7 @@ final class ShapeResolver {
 
     Class<?> erasure(TypeShape shape) {
         budget.inspect(shape);
-        return erased(shape);
-    }
-
-    private Class<?> erased(TypeShape shape) {
-        return switch (shape) {
-            case Named n -> n.type();
-            case Parameterized p -> p.rawClass();
-            case TypeShape.Array a -> {
-                Class<?> component = erased(a.component());
-                yield component == null ? null : component.arrayType();
-            }
-            default -> null;
-        };
+        return ValueTypes.erasure(shape);
     }
 
     boolean complete(TypeShape shape) {
