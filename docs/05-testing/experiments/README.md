@@ -1,6 +1,6 @@
 # 技术实验总览
 
-按模块和具体技术问题查找实验。实验编号关联研究计划、开发任务及风险验证，具体结果以对应实验 README 为准。当前收录十二组实验。
+按模块和具体技术问题查找实验。实验编号关联研究计划、开发任务及风险验证，具体结果以对应实验 README 为准。当前收录十三组实验。
 
 | 模块 | 实验入口 | 原有编号 | 研究目的 | 状态 |
 |---|---|---|---|---|
@@ -16,6 +16,7 @@
 | 配置 | [配置作用域、快照与资源限额](configuration/scope-snapshots-and-limits/README.md) | D1-04 C1～C4 | 模式与覆盖、不可变快照、地址、实际 codec 限额及组合算术 | 局部探针复验通过，D1-04 生产模型局部验收通过 |
 | 调用 | [错误模型、受控错误体及执行证据](invocation/error-model-and-execution-evidence/README.md) | D1-03 E1～E3 | 错误体、反射异常来源、中断、执行证据与累计摘要 | 局部探针通过，候选待确认 |
 | 序列化 | [共同合同复核边界](serialization/contract-review-boundaries/README.md) | V2-05（Q1～Q7） | ClassLoader、注解依赖、相等、资源类型、预读/诊断与目录泛型膨胀 | 专项研究完成，Q7 目录前置补强已通过局部复验 |
+| 网络传输 | [Netty组帧、发送接管及资源归属](transport/netty-framing-and-ownership/README.md) | V3/G1/G3 | 固定帧/路由、TCP组帧、ByteBuf、真实发送与释放 | 13项局部实验通过，共享合同待证 |
 
 ## 推荐阅读顺序
 
@@ -39,7 +40,7 @@ flowchart TD
 
 统一使用 `experiments/<module>/<research-topic>/`。模块和实验主题使用小写英文语义名称，单词之间用连字符。每组实验以中文 README 为阅读入口，说明实验编号、关联任务、研究问题、文件用途、版本、运行命令、预期、实际结果和适用局限。Java 实验类采用 PascalCase，文件名与类名一致。运行脚本使用 `run.ps1` 等常规名称。原始数据以描述内容的文件名归档，构建产物使用被 Git 忽略的 `target/`。正式源码及依赖准入按项目开发约束执行。
 
-现有模块目录为 `service-model`、`serialization`、`invocation`、`configuration` 和 `lifecycle`。后续可随技术验证的实际开展建立 `transport`、`registry-discovery`、`resource-protection` 等模块目录。每个实验的任务和子实验编号继续用于证据索引。
+现有模块目录为 `service-model`、`serialization`、`invocation`、`configuration`、`lifecycle` 和 `transport`。后续可随技术验证的实际开展建立 `registry-discovery`、`resource-protection` 等模块目录。每个实验的任务和子实验编号继续用于证据索引。
 
 ## 目录迁移记录
 
