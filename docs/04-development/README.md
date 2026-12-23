@@ -76,7 +76,7 @@ flowchart TD
 | [D2-SER-04](tasks/D2-SER-序列化实施任务组.md#5-d2-ser-04-错误体替换合同及角色装配验证) | 前置未就绪 | D1-03/04 错误及配置模型已通过，待 D1-05 适用时间与生命周期合同 |
 | [D1-03](tasks/D1-03-错误语义与执行证据.md) | 已通过生产局部验收 | [03 错误模型](../03-design/03-异常与执行证据模型.md)，[ERR-A01～06](tasks/D1-03-错误语义与执行证据.md#5-实施与验收记录)、105项 core 测试及 E1～E3 复验 |
 | [D1-04](tasks/D1-04-基础配置及校验.md) | 已通过生产局部验收 | [04 配置管理](../03-design/04-配置管理设计.md)，[CFG-A01～07](tasks/D1-04-基础配置及校验.md#5-实施与验收记录)、119项 core 测试及 C1～C4 复验 |
-| D1-05 | 待设计与实施 | 依相应的时间及生命周期合同 |
+| [D1-05](tasks/D1-05-时间预算与生命周期基础.md) | 候选详细设计与实验完成，待确认 | [05 时间与生命周期](../03-design/05-时间与生命周期基础设计.md)，T1～T4 通过，TL-A01～08 生产验收待执行 |
 | D1-V2 | 进行中 | [总体路线](../03-design/06A-序列化总体技术路线评审.md)已确认，[格式专项](../03-design/06C-序列化格式与对象映射专项评审.md)后已制定[验证计划](tasks/D1-V2-序列化验证.md#11-格式评审后的验证计划)，[单视图 DTO 贯通实验](../05-testing/experiments/serialization/dto-property-binding/README.md#5-t--从方法目录到嵌套对象)局部通过，继承属性及递归类型 [H/R 组](../05-testing/experiments/serialization/dto-property-binding/README.md#6-h--继承泛型及桥接) 已补证，[S/A/K 基础值与容器合同](../05-testing/experiments/serialization/json-type-contract-and-limits/README.md#5-sak-基础值数组与容器合同)局部通过，[UTF-8 与 byte[] 表示专项](../05-testing/experiments/serialization/utf8-and-byte-array-representation/README.md)完成，[V2-03 多视图及准备机制](../03-design/06F-方法级多视图与计划准备设计.md)已有局部证据，[V2-04 过程保护与替换机制](../03-design/06G-序列化资源保护与替换机制设计.md)局部通过，[V2-05 综合实施合同](../03-design/06H-序列化实施合同与准入评审.md)推荐获确认，[D1-02A目录补强](tasks/D1-02A-可信方法目录有界准备补强.md)局部验收通过，[D2-SER实施任务组](tasks/D2-SER-序列化实施任务组.md)按准入推进，实例容量/运输仍待证 |
 | D1.5-G1~G3 | 待验证 | 依各自基础模型及运行环境 |
 | D2~D8 | 规划 | 按阶段细化 |
