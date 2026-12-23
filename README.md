@@ -13,11 +13,11 @@ SpanRPC 是一个开发中的轻量级 Java RPC 框架，计划使用 Java 21、
 - `MethodCatalog` 和 `ServiceMethod` 按真实擦除签名建立不可变目录，保留同键声明视图。经验证的桥接方法只用于本地映射。
 - `ServiceDefinition` 和 `BoundMethod` 为提供者准备可信接口方法的访问权限和目标绑定，准备期间不调用业务方法。
 
-目录与绑定仅在本地生效。[Java 21 反射实验](docs/05-testing/experiments/service-model/method-catalog-reflection/README.md)及目录测试覆盖了继承、泛型和桥接行为。[序列化总体路线](docs/03-design/06A-序列化总体技术路线评审.md)已确认，优先采用 Jackson Core。[V2-05 综合实施合同与准入评审](docs/03-design/06H-序列化实施合同与准入评审.md)建议已形成，类型细则、资源及[D2 序列化任务组](docs/04-development/tasks/D2-SER-序列化实施任务组.md)待负责人确认和对应证据。尚未引入生产序列化依赖或实现远程调用及可运行示例。
+目录与绑定仅在本地生效。[Java 21 反射实验](docs/05-testing/experiments/service-model/method-catalog-reflection/README.md)及目录测试覆盖了继承、泛型和桥接行为。[序列化总体路线](docs/03-design/06A-序列化总体技术路线评审.md)已确认，优先采用 Jackson Core。[V2-05 综合实施合同与准入评审](docs/03-design/06H-序列化实施合同与准入评审.md)已获确认，[D2-SER-01～04](docs/04-development/tasks/D2-SER-序列化实施任务组.md#51-实施与验收记录) 已完成生产局部验收，包含可信方法计划、固定 Jackson Core 的六向 JSON 编解码、受限载体、错误体及组件替换装配。D1-03/04/05 错误、配置、时间及生命周期基础已就绪。下一阶段需验证 Netty、共享调用合同及真实协议和实例资源。
 
 | 模块 | 用途 | 当前直接依赖 |
 |---|---|---|
-| `span-rpc-core` | 原生 Java 核心 | 仅测试使用 JUnit Jupiter |
+| `span-rpc-core` | 原生 Java 核心 | Jackson Core 2.21.10；测试使用 JUnit Jupiter |
 | `span-rpc-registry-nacos` | Nacos 适配 | `span-rpc-core` |
 | `span-rpc-examples` | 示例应用 | `span-rpc-core`、`span-rpc-registry-nacos` |
 
@@ -34,7 +34,7 @@ mvn -version
 mvn clean verify
 ```
 
-构建成功时，父工程和三个子模块均显示 `SUCCESS`。在 `span-rpc-core/target/surefire-reports/` 下可查看模型、目录、提供者绑定和构建冒烟测试的结果。仅 Nacos 适配和示例模块尚无生产类，构建时会出现空 JAR 警告。
+构建成功时，父工程和三个子模块均显示 `SUCCESS`。在 `span-rpc-core/target/surefire-reports/` 下可查看模型、可信目录、序列化、错误、配置及生命周期等测试的结果。仅 Nacos 适配和示例模块尚无生产类，构建时会出现空 JAR 警告。
 
 如需同时检查模块依赖，在同一次构建中输出依赖树，无需预先执行 `mvn install`。
 

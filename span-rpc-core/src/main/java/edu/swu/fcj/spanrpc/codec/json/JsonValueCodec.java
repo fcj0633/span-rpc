@@ -7,6 +7,8 @@ import com.fasterxml.jackson.core.util.JsonRecyclerPools;
 import com.fasterxml.jackson.core.util.RecyclerPool;
 import edu.swu.fcj.spanrpc.codec.*;
 import edu.swu.fcj.spanrpc.model.TypeShape;
+import edu.swu.fcj.spanrpc.error.ErrorBody;
+import edu.swu.fcj.spanrpc.error.RemoteErrorCode;
 
 import java.io.*;
 import java.nio.charset.CharacterCodingException;
@@ -17,8 +19,8 @@ import java.util.Objects;
 import static edu.swu.fcj.spanrpc.codec.CodecFailure.Reason.*;
 import static edu.swu.fcj.spanrpc.codec.Operation.Direction.*;
 
-/** 默认业务值 JSON 适配器。工厂可并行共享，流和 Operation 由核心单次借用。 */
-public final class JsonValueCodec {
+/** 默认 JSON 适配器。工厂可并行共享，流和 Operation 由核心单次借用。 */
+public final class JsonValueCodec implements BodyCodec {
     private final StructureLimits limits;
     private final JsonFactory factory;
 
@@ -53,32 +55,103 @@ public final class JsonValueCodec {
                 .build();
     }
 
+    @Override
     public void writeArguments(MethodPlan plan, Object[] arguments, OutputStream output, Operation op) throws CodecFailure {
         validate(plan, op, WRITE_ARGUMENTS);
         write(output, op, generator -> new JsonValueWriter(generator, plan.beans(), op)
                 .arguments(plan.arguments(), arguments));
     }
 
+    @Override
     public Object[] readArguments(MethodPlan plan, InputStream input, Operation op) throws CodecFailure {
         validate(plan, op, READ_ARGUMENTS);
         return read(input, op, parser -> new JsonValueReader(parser, plan.beans(), op).arguments(plan.arguments()));
     }
 
+    @Override
     public void writeValue(MethodPlan plan, Object value, OutputStream output, Operation op) throws CodecFailure {
         validate(plan, op, WRITE_VALUE);
         require(!plan.result().equals(new TypeShape.Named(void.class)), op, SHAPE);
         write(output, op, generator -> new JsonValueWriter(generator, plan.beans(), op).value(plan.result(), value));
     }
 
+    @Override
     public Object readValue(MethodPlan plan, InputStream input, Operation op) throws CodecFailure {
         validate(plan, op, READ_VALUE);
         require(!plan.result().equals(new TypeShape.Named(void.class)), op, SHAPE);
         return read(input, op, parser -> new JsonValueReader(parser, plan.beans(), op).value(plan.result()));
     }
 
+    @Override
+    public void initialize(StructureLimits configured) {
+        if (!limits.equals(configured)) throw new IllegalArgumentException("Codec limits mismatch");
+    }
+
+    @Override
+    public void writeError(ErrorBody error, OutputStream output, Operation op) throws CodecFailure {
+        validate(op, WRITE_ERROR);
+        require(RemoteErrorCode.isFixedBody(error), op, INTERNAL);
+        write(output, op, generator -> {
+            op.chargeValues(1);
+            op.enterContainer();
+            try {
+                checkCount(2, op);
+                generator.writeStartArray();
+                writeErrorField(generator, error.categoryId(), op);
+                writeErrorField(generator, error.description(), op);
+                generator.writeEndArray();
+            } finally {
+                op.leaveContainer();
+            }
+        });
+    }
+
+    private static void writeErrorField(JsonGenerator generator, String field, Operation op) throws IOException {
+        op.chargeValues(1);
+        op.checkTextLength(field.length());
+        generator.writeString(field);
+    }
+
+    @Override
+    public ErrorBody readError(InputStream input, Operation op) throws CodecFailure {
+        validate(op, READ_ERROR);
+        return read(input, op, parser -> {
+            op.chargeValues(1);
+            require(parser.currentToken() == JsonToken.START_ARRAY, op, SHAPE);
+            op.enterContainer();
+            try {
+                checkCount(2, op);
+                String category = readErrorField(parser, ErrorBody.MAX_CATEGORY_LENGTH, op);
+                String description = readErrorField(parser, ErrorBody.MAX_DESCRIPTION_LENGTH, op);
+                require(next(parser, op) == JsonToken.END_ARRAY, op, SHAPE);
+                try {
+                    return new ErrorBody(category, description);
+                } catch (IllegalArgumentException invalid) {
+                    throw op.failure(SHAPE);
+                }
+            } finally {
+                op.leaveContainer();
+            }
+        });
+    }
+
+    private static String readErrorField(JsonParser parser, int limit, Operation op) throws IOException {
+        op.chargeValues(1);
+        require(next(parser, op) == JsonToken.VALUE_STRING, op, SHAPE);
+        int length = parser.getTextLength();
+        op.checkTextLength(length);
+        require(length <= limit, op, LIMIT);
+        return parser.getText();
+    }
+
     private void validate(MethodPlan plan, Operation op, Operation.Direction direction) throws CodecFailure {
+        validate(op, direction);
+        require(plan != null, op, INTERNAL);
+    }
+
+    private void validate(Operation op, Operation.Direction direction) throws CodecFailure {
         op.checkpoint();
-        require(plan != null && limits.equals(op.limits()) && op.direction() == direction, op, INTERNAL);
+        require(limits.equals(op.limits()) && op.direction() == direction, op, INTERNAL);
     }
 
     @FunctionalInterface

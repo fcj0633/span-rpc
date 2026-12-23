@@ -86,6 +86,13 @@ public enum RemoteErrorCode {
         return BUSINESS;
     }
 
+    /** 仅固定远端码和对应固定描述可用于提供者错误输出。 */
+    public static boolean isFixedBody(ErrorBody body) {
+        if (body == null) return false;
+        RemoteErrorCode code = find(body.categoryId());
+        return code != null && code.description.equals(body.description());
+    }
+
     static RemoteErrorCode find(String categoryId) {
         for (RemoteErrorCode remote : TABLE) {
             if (remote.categoryId.equals(categoryId)) {
