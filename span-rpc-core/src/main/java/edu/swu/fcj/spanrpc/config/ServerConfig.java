@@ -15,18 +15,25 @@ public final class ServerConfig {
     private final IpEndpoint listen;
     private final IpEndpoint advertised;
     private final SerializationConfig serialization;
+    private final LifecycleConfig lifecycle;
 
     private ServerConfig(RegistryMode mode, RegistrySettings registry, IpEndpoint listen,
-                         IpEndpoint advertised, SerializationConfig serialization) {
+                         IpEndpoint advertised, SerializationConfig serialization, LifecycleConfig lifecycle) {
         this.mode = mode;
         this.registry = registry;
         this.listen = listen;
         this.advertised = advertised;
         this.serialization = serialization;
+        this.lifecycle = lifecycle;
     }
 
     public static ServerConfig create(RegistryMode mode, RegistrySettings registry, IpEndpoint listen,
                                       IpEndpoint advertised, SerializationConfig serialization) {
+        return create(mode, registry, listen, advertised, serialization, null);
+    }
+
+    public static ServerConfig create(RegistryMode mode, RegistrySettings registry, IpEndpoint listen,
+                                      IpEndpoint advertised, SerializationConfig serialization, LifecycleConfig lifecycle) {
         Objects.requireNonNull(mode, "server.mode");
         Objects.requireNonNull(listen, "server.listen");
         mode.validateRegistry(registry);
@@ -39,7 +46,8 @@ public final class ServerConfig {
             advertised.validateTarget("server.advertised");
         }
         return new ServerConfig(mode, registry, listen, advertised,
-                serialization == null ? SerializationConfig.defaults() : serialization);
+                serialization == null ? SerializationConfig.defaults() : serialization,
+                lifecycle == null ? LifecycleConfig.defaults() : lifecycle);
     }
 
     /** 复用可信服务绑定准备，并在配置边界提供固定安全诊断。 */
@@ -76,4 +84,5 @@ public final class ServerConfig {
     public IpEndpoint listen() { return listen; }
     public IpEndpoint advertised() { return advertised; }
     public SerializationConfig serialization() { return serialization; }
+    public LifecycleConfig lifecycle() { return lifecycle; }
 }

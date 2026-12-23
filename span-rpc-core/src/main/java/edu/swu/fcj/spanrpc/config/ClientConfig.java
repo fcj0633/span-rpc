@@ -12,18 +12,25 @@ public final class ClientConfig {
     private final int connectTimeoutMillis;
     private final CallPolicy defaultPolicy;
     private final SerializationConfig serialization;
+    private final LifecycleConfig lifecycle;
 
     private ClientConfig(RegistryMode mode, RegistrySettings registry, int connectTimeoutMillis,
-                         CallPolicy defaultPolicy, SerializationConfig serialization) {
+                         CallPolicy defaultPolicy, SerializationConfig serialization, LifecycleConfig lifecycle) {
         this.mode = mode;
         this.registry = registry;
         this.connectTimeoutMillis = connectTimeoutMillis;
         this.defaultPolicy = defaultPolicy;
         this.serialization = serialization;
+        this.lifecycle = lifecycle;
     }
 
     public static ClientConfig create(RegistryMode mode, RegistrySettings registry, Integer connectTimeoutMillis,
                                       CallOverrides overrides, SerializationConfig serialization) {
+        return create(mode, registry, connectTimeoutMillis, overrides, serialization, null);
+    }
+
+    public static ClientConfig create(RegistryMode mode, RegistrySettings registry, Integer connectTimeoutMillis,
+                                      CallOverrides overrides, SerializationConfig serialization, LifecycleConfig lifecycle) {
         Objects.requireNonNull(mode, "client.mode");
         mode.validateRegistry(registry);
         mode.validateOverrides(overrides);
@@ -32,7 +39,8 @@ public final class ClientConfig {
             throw new IllegalArgumentException("client.connectTimeoutMillis must be positive");
         }
         return new ClientConfig(mode, registry, connect, CallPolicy.defaults().override(overrides),
-                serialization == null ? SerializationConfig.defaults() : serialization);
+                serialization == null ? SerializationConfig.defaults() : serialization,
+                lifecycle == null ? LifecycleConfig.defaults() : lifecycle);
     }
 
     /** 只准备可信声明和有效策略。实际角色接纳、代理创建及网络操作由调用层负责。 */
@@ -60,4 +68,5 @@ public final class ClientConfig {
     public int connectTimeoutMillis() { return connectTimeoutMillis; }
     public CallPolicy defaultPolicy() { return defaultPolicy; }
     public SerializationConfig serialization() { return serialization; }
+    public LifecycleConfig lifecycle() { return lifecycle; }
 }
