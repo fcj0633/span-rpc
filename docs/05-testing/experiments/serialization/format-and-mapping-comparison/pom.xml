@@ -2,11 +2,16 @@
 <!-- Dependency classpath only. Not part of the SpanRPC reactor. -->
 <project xmlns="http://maven.apache.org/POM/4.0.0">
   <modelVersion>4.0.0</modelVersion>
-  <groupId>edu.swu.fcj.spanrpc</groupId>
+  <parent>
+    <groupId>edu.swu.fcj.spanrpc</groupId><artifactId>span-rpc-parent</artifactId>
+    <version>0.1.0-SNAPSHOT</version><relativePath>../../../../../pom.xml</relativePath>
+  </parent>
   <artifactId>format-probe</artifactId>
   <version>0.1.0-SNAPSHOT</version>
   <packaging>pom</packaging>
   <dependencies>
+    <dependency><groupId>io.netty</groupId><artifactId>netty-transport</artifactId></dependency>
+    <dependency><groupId>io.netty</groupId><artifactId>netty-buffer</artifactId></dependency>
     <dependency>
       <groupId>com.fasterxml.jackson.core</groupId>
       <artifactId>jackson-core</artifactId>

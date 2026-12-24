@@ -1,6 +1,6 @@
 # 07 Netty 网络通信详细设计（V3 / G1 / G3）
 
-**DESIGN-NET · 2026-12-24 · 需求1.10 / Java21 · 候选方案，待负责人确认。** 输入 [a86d498](https://github.com/fcj0633/span-rpc/commit/a86d49846e1f61cd0d9fb3b8453c0ebaf5d72624)，D1-01～05、D2-SER-01～04 已取得局部生产证据。依据 [概要设计08 §2、4](../02-architecture/08-跨模块关键合同与验证门槛.md)、[06I 帧与路由协议](06I-RPC帧与路由协议设计.md)、[05 时间与生命周期](05-时间与生命周期基础设计.md)、[06G/06H 序列化合同](06G-序列化资源保护与替换机制设计.md)。V3 独立实验见 [报告](../05-testing/experiments/transport/netty-framing-and-ownership/README.md)。本次不改变正式需求，不冻结未证共享合同。
+**DESIGN-NET · 2026-12-24 · 需求1.10 / Java21 · D2-NET-02 NIO/组帧已实施，发送及共享合同继续按阶段取证。** 输入 [a86d498](https://github.com/fcj0633/span-rpc/commit/a86d49846e1f61cd0d9fb3b8453c0ebaf5d72624)，D1-01～05、D2-SER-01～04 已取得局部生产证据。依据 [概要设计08 §2、4](../02-architecture/08-跨模块关键合同与验证门槛.md)、[06I 帧与路由协议](06I-RPC帧与路由协议设计.md)、[05 时间与生命周期](05-时间与生命周期基础设计.md)、[06G/06H 序列化合同](06G-序列化资源保护与替换机制设计.md)。V3 独立实验见 [报告](../05-testing/experiments/transport/netty-framing-and-ownership/README.md)。本次不改变正式需求，不冻结未证共享合同。
 
 ## 1. 网络模块的职责与研究范围
 
@@ -20,9 +20,9 @@ GHSA-3vw6-6r49-w3h8 影响 netty-buffer 的 adaptive allocator 竞争，4.2.11�
 
 出处：[4.2.22 公告](https://netty.io/news/2026/12/07/4-2-22-Final.html)、[4.1.142 公告](https://netty.io/news/2026/12/07/4-1-142-Final.html)、[4.1 EOL](https://netty.io/news/2026/09/09/4-1-EOL-announcement.html)、[4.2 migration guide](https://netty.io/wiki/netty-4.2-migration-guide.html)、[安全公告索引](https://github.com/netty/netty/security/advisories)、[buffer 竞争](https://github.com/netty/netty/security/advisories/GHSA-3vw6-6r49-w3h8)、[TLS 控制积压](https://github.com/netty/netty/security/advisories/GHSA-x5pq-xwf7-2r52)、[HAProxy 修复](https://github.com/netty/netty/security/advisories/GHSA-774v-gh38-hm4v)。
 
-依赖候选在明确实施授权后由父 POM 的 netty-bom 统一版本，core 直接依赖 netty-transport 与 netty-buffer（common/resolver 传递）；netty-codec-base 仅实验对照 LFBFD，若后续证明生产需要再显式引入。禁止混用4.1/4.2，V1 启动 SDK 选型时核对依赖树及真实共存，不能为此提前增加 shaded 复制。当前根工程 POM 无修改。
+依赖候选在明确实施授权后由父 POM 的 netty-bom 统一版本，core 直接依赖 netty-transport 与 netty-buffer（common/resolver 传递）；netty-codec-base 仅实验对照 LFBFD，若后续证明生产需要再显式引入。禁止混用4.1/4.2，V1 启动 SDK 选型时核对依赖树及真实共存，不能为此提前增加 shaded 复制。D2-NET-02 已按该方案引入生产依赖，codec-base 仍为对照实验依赖。
 
-网络使用 MultiThreadIoEventLoopGroup(nThreads,NioIoHandler.newFactory())、NioServerSocketChannel、NioSocketChannel；服务端一个 acceptor 和有限 worker IO，客户端有限 IO 组，均由独立角色拥有，启动/关闭由角色协调者（实验为单 JVM 回环，未测部署线程数）。采用 SocketChannelConfig，TCP_NODELAY=true 候选，SO_KEEPALIVE 按 OS 及 P1 心跳另评，不引入原生 epoll/kqueue/io_uring、业务线程每连接或共享全局 bootstrap。依据[MultiThreadIoEventLoopGroup API](https://netty.io/4.2/api/io/netty/channel/MultiThreadIoEventLoopGroup.html)；实际 Java21/Windows Selector 默认临时目录异常和复现步骤见报告。生产启动若 Selector 无法初始化，按基础生命周期失败回滚，不自动修改主机系统属性。
+网络使用 MultiThreadIoEventLoopGroup(nThreads,NioIoHandler.newFactory())、NioServerSocketChannel、NioSocketChannel；服务端一个 acceptor 和有限 worker IO，客户端有限 IO 组，均由独立角色拥有，启动/关闭由角色协调者（实验为单 JVM 回环，未测部署线程数）。采用 SocketChannelConfig，TCP_NODELAY=true，SO_KEEPALIVE 按 OS 及 P1 心跳另评，不引入原生 epoll/kqueue/io_uring、业务线程每连接或共享全局 bootstrap。依据[MultiThreadIoEventLoopGroup API](https://netty.io/4.2/api/io/netty/channel/MultiThreadIoEventLoopGroup.html)；实际 Java21/Windows Selector 默认临时目录异常和复现步骤见报告。生产启动若 Selector 无法初始化，按基础生命周期失败回滚，不自动修改主机系统属性。
 
 | 执行环境 | 工作 | 约束 |
 |---|---|---|
@@ -69,7 +69,7 @@ stateDiagram-v2
 5. 同一次读取包含后继帧时继续循环，后继首字节重新起算。每次 IO 读最多8192 B，因此循环次数也受最小完整帧大小约束。禁止在 EventLoop 执行路由大文本解码/对象恢复/业务。
 6. 定时唤醒核对 captured Deadline identity，再按真实时钟判断（早醒重排剩余，迟醒立即关闭）；完成、handlerRemoved、channelInactive 或错误均摘除旧身份、取消任务、清除/归还实际 frame。定时任务物理移除与实际责任归还单独取证，不能仅凭 cancel 返回值。正常 IDLE 无部分帧期限，不影响连接空闲策略。
 
-候选严格首字节是框架实际接到本帧首字节时点（同次 read 批内后续帧可使用该次读取入口同一时钟样本，以避免重解读已经收到字节的时刻）。实验按解码循环首次消费时点，生产应将批入口采样固定；需在 D2-NET-02 补充“完成前一帧时有延迟，下一部分帧已在同批缓冲”及迟到 timer/新旧身份测试。逻辑到期不因定时器调度延迟而放宽。
+D2-NET-02 在 channelRead 入口采集本批时钟样本，批内首次出现的各帧使用此起点。定向测试使前一帧的后继处理推进时钟，再交付同批的第二帧首字节；第二帧保持原批起点，旧 timer 取消后不影响后继期限。逻辑到期不因定时器调度延迟而放宽。
 
 ## 4. 发送准备及 ByteBuf 所有权
 
@@ -167,3 +167,9 @@ G3-2 在真实 TCP 对端不读、SO_SNDBUF/RCVBUF 4096、8份1 MiB direct frame
 保留24 B显式协议、独立路由、固定 read slab+精确 frame、exact direct 输出、必要 write permit/mailbox 以及现有的单调 Deadline、BodyCodec/Operation 和容量接口。每项对应已证资源/状态问题。现阶段无需通用 HTTP/2/TLV、零复制复合缓冲、自研通用 allocator、通用回调总线、动态 SPI、全局串行锁或按阶段大量线程池。允许在性能测量后单独比较 pooled/direct/slice 等优化，但须保留明确资源归属与共同值合同。
 
 请负责人确认以下候选：Netty 4.2.22 实施时复核、NIO 与明确 unpooled、协议字段/码值、M/R/时间候选及路由规则、组帧与复制方案、G1 短边界/逻辑采样候选及 G3 有限槽策略。依据 [新任务组](../04-development/tasks/D2-NET-网络与协议实施任务组.md)，推荐先授权 D2-NET-01 纯协议及路由；再按 V3 局部证据 Netty 组帧任务，G1/G3 共享机制继续分步验证。G2/AR-02 独立，真实调用接纳与终态、真实实例总量及完整 ACC/PERF 尚待证。V3/REV-074/075、AR-01/03 与 OPEN-03/04/05/09/10/11/12/14 保持开放。
+
+### 8.1 D2-NET-02 实施接口
+
+NioEndpoint 管理有限 NIO 线程组与物理监听或建连入口。服务端显式使用 NioServerSocketChannel 的 boss 处理接收子连接，单 accept 读批上限为1，进入 worker 注册之前取得同一实例的连接数槽和 8216 B 读/头包络，拒绝未注册 child 时就地关闭。正常连接在固定 pipeline 清除接收者及相应读责任后归还连接许可。注册 Promise 的监听器在提交前安装，使用 ImmediateEventExecutor，避免 worker 拒绝注册后清理仍依赖该 worker。关闭封闭入口，先终止 acceptor 再终止 worker；待注册连接进入回调时复核关闭，具体角色残余及关闭窗口仍依后续验证。
+
+FrameReceiver 对24 B头及同批首字节期限负责。头验证通过后 FrameAdmission 同时要求共享槽及实际长度字节许可，才分配精确数组。FrameLease 保存唯一责任，正常返回 true 的短后继入口取得该责任；拒绝或抛错立即归还，已交接帧可由后继持有到连接关闭之后。Netty 输入 ByteBuf 在同步读取退出时释放。当前保留固定头状态、最多一个部分帧和一个有效定时任务。真实 TCP、每个拆分点、16 MiB边界、定时及注册拒绝证据见[任务 §3.1](../04-development/tasks/D2-NET-网络与协议实施任务组.md#31-实施与验收)。生产发送接管及集成额度由 NET03 与 D2-SER-05 实现。

@@ -1,6 +1,6 @@
 # D2-NET 网络与协议实施任务组
 
-2026-12-24 · V3 / D1.5-G1/G3 / D2 · D2-NET-01 局部实现完成，后续任务按各自准入。输入 [a86d498](https://github.com/fcj0633/span-rpc/commit/a86d49846e1f61cd0d9fb3b8453c0ebaf5d72624)，需求1.10 / Java21。依据 [06I](../../03-design/06I-RPC帧与路由协议设计.md)、[07](../../03-design/07-Netty网络通信设计.md)、[共享合同08](../../02-architecture/08-跨模块关键合同与验证门槛.md)。V3 [独立实验及当前证据](../../05-testing/experiments/transport/netty-framing-and-ownership/README.md)。D2-SER-01～04 已通过局部验收；D2-SER-05 原门槛保留。
+2026-12-24 · V3 / D1.5-G1/G3 / D2 · D2-NET-01/02 局部实现完成，后续任务按各自准入。输入 [a86d498](https://github.com/fcj0633/span-rpc/commit/a86d49846e1f61cd0d9fb3b8453c0ebaf5d72624)，需求1.10 / Java21。依据 [06I](../../03-design/06I-RPC帧与路由协议设计.md)、[07](../../03-design/07-Netty网络通信设计.md)、[共享合同08](../../02-architecture/08-跨模块关键合同与验证门槛.md)。V3 [独立实验及当前证据](../../05-testing/experiments/transport/netty-framing-and-ownership/README.md)。D2-SER-01～04 已通过局部验收；D2-SER-05 原门槛保留。
 
 ## 1. 任务依赖与推荐顺序
 
@@ -63,6 +63,31 @@ Java21 根工程 `mvn -B -ntp clean verify org.apache.maven.plugins:maven-depend
 | NET02-A05 连接 | 真实接受前资源门槛、worker注册拒绝、连接关闭与迟到回调；若未证明 accept 旁路计量则阻塞真实角色装配 |
 | NET02-A06 回归 | F、G组，主工程与依赖树；未证项明确限制 |
 
+### 3.1 实施与验收
+
+2026-12-24，负责人明确授权执行。以 [ce636b4](https://github.com/fcj0633/span-rpc/commit/ce636b47e52870c2d3f2b3f7ed1656debc514e45) 为输入，Oracle JDK 21.0.10、Maven 3.9.14、Windows 11。复核 [Netty 官方发布列表](https://netty.io/news/)、[4.2.22.Final 发布说明](https://netty.io/news/2026/12/07/4-2-22-Final.html)和[安全公告](https://github.com/netty/netty/security/advisories)，固定生产 `netty-bom:4.2.22.Final`，core 直接依赖 transport 和 buffer，common/resolver 随同版本传递。以 07 §2～3 的 NIO/固定接收方案落地，实际调用和发送责任仍由后续任务协调。
+
+| 验收 | 前置、实际操作与证据 |
+|---|---|
+| NET02-A01 | 两条真实 TCP 客户端连接，分别使用生产 NioEndpoint 客户端和 Java Socket，连接共享服务器端点。实际相互收发的帧字节逐一相等，生产读缓冲实测容量8192 B |
+| NET02-A02 | EmbeddedChannel 在24 B零体帧和31 B帧的每个切点拆分。真实TCP发送分片、同次写入的帧尾及两个完整后继帧；真实16 MiB帧字节完全相等，接收期账目为帧容量加连接读包络 |
+| NET02-A03 | 上一帧处理推进时钟，后一帧沿用同批首样本；新增字节没有续期，恰好截止拒绝。验证旧timer取消、后继新身份及正常空闲。真实TCP发送头后静默，在500ms实验期限关闭，已接纳64 B帧及连接许可归零 |
+| NET02-A04 | 超限及非法头零帧分配；槽/字节不足、handlerRemoved、正常关闭、后继拒绝和抛错释放；20次拒绝后归零。已交接帧由后继关闭，连接关闭时不提前归还 |
+| NET02-A05 | 服务端在 boss 上先取得连接槽及读包络，再提交 worker 注册。单连接上限时额外真实 socket 被关闭且没有增加许可；原 socket 释放后新连接可收发。已停止 worker 真实拒绝登记并归还许可；屏障暂停待注册 child，关闭先发生后放行，业务接收次数为零且容量归零 |
+| NET02-A06 | 主工程167项（新增10项）和 V3 F1～F7/G1/G3 13项均通过，零失败、零错误、零跳过。Jackson 类型适配5项及序列化资源/替换 R1～R5 复验通过。依赖树为单一 Netty 4.2.22.Final，无 HTTP、TLS 或原生传输模块 |
+
+实际命令（本机 Windows JDK Selector 需要独立进程临时目录，沿用 V3 诊断）：
+
+```powershell
+$socketDir = (New-Item -ItemType Directory -Force target/net02-sockets).FullName
+mvn -B -ntp clean verify org.apache.maven.plugins:maven-dependency-plugin:3.8.1:tree "-Djdk.net.unixdomain.tmpdir=$socketDir"
+& docs/05-testing/experiments/transport/netty-framing-and-ownership/run.ps1
+```
+
+早期测试发现注册失败监听被 Netty 默认 Promise 再投递到已停止的 worker，真实测试可见连接读包络未归还。改为向 Netty 传入使用 ImmediateEventExecutor 的内部注册 Promise，提交前安装清理回调；修正后相同故障通过。另将后继 RuntimeException 归为固定 DOWNSTREAM 事件，测试检查关闭及两份责任真实释放。采用生产依赖后，首次隔离 V3 Maven 复编译因 Netty 仍是 test scope 而失败；更新读取全量 core 源码的实验 POM，复用父 BOM 的生产模块版本。
+
+局部验收通过。传输端点是物理接口，连接存量/关闭残余、退役、真实 worker 待解码槽、发送接管、终态及控制队列上界仍按 G1/G2/G3、NET03 和 D2-SER-05 准入。此轮在 Windows 真 TCP 回环执行，Linux、双进程 M3、系统 ACC/PERF 尚未执行。低层 socket 强制关闭异常、终止后迟到的外部准备者与完整角色关闭不视为已证明。
+
 ## 4. D2-NET-03 有限写责任与真实接管验证
 
 **依据** PRO-06、CON-03～05/08、RES-03/04、TIME-03、LIFE、ACC-07/08/17～19/24；07 §4～6。前置：01/02适用局部验收、G1/G3候选边界的负责人确认及独立授权。先实现/验证确证的 direct frame 准备和真实物理释放，再逐步集成共享合同。
@@ -92,4 +117,4 @@ G1/G3 与 NET03 可交叉验证；任何外部前置未证部分仍待证。满�
 
 ## 6. 本次研究实际状态
 
-V3 候选技术研究、协议/网络详细设计及13项隔离实验已取得局部证据，具体报告含真实 NIO、JDK Selector 环境诊断、4.2.22 依赖树、准确容量结果与未证边界。D2-NET-01 已通过局部生产验收，02～03按各自前置推进，按 AGENTS.md 对每个独立任务执行相应实际测试、中文独立提交和远端 SHA 核对。正式需求、优先级、全局风险门槛及生产依赖维持基线。
+V3 候选技术研究、协议/网络详细设计及13项隔离实验已取得局部证据，具体报告含真实 NIO、JDK Selector 环境诊断、4.2.22 依赖树、准确容量结果与未证边界。D2-NET-01/02 已通过局部生产验收，03按其前置推进，按 AGENTS.md 对每个独立任务执行相应实际测试、中文独立提交和远端 SHA 核对。正式需求、优先级及全局风险门槛维持基线。D2-NET-02 已固定生产 Netty BOM 及最小模块。

@@ -13,11 +13,11 @@ SpanRPC 是一个开发中的轻量级 Java RPC 框架，计划使用 Java 21、
 - `MethodCatalog` 和 `ServiceMethod` 按真实擦除签名建立不可变目录，保留同键声明视图。经验证的桥接方法只用于本地映射。
 - `ServiceDefinition` 和 `BoundMethod` 为提供者准备可信接口方法的访问权限和目标绑定，准备期间不调用业务方法。
 
-目录与绑定仅在本地生效。[Java 21 反射实验](docs/05-testing/experiments/service-model/method-catalog-reflection/README.md)及目录测试覆盖了继承、泛型和桥接行为。[序列化总体路线](docs/03-design/06A-序列化总体技术路线评审.md)已确认，优先采用 Jackson Core。[V2-05 综合实施合同与准入评审](docs/03-design/06H-序列化实施合同与准入评审.md)已获确认，[D2-SER-01～04](docs/04-development/tasks/D2-SER-序列化实施任务组.md#51-实施与验收记录) 已完成生产局部验收，包含可信方法计划、固定 Jackson Core 的六向 JSON 编解码、受限载体、错误体及组件替换装配。D1-03/04/05 错误、配置、时间及生命周期基础已就绪。下一阶段需验证 Netty、共享调用合同及真实协议和实例资源。
+目录与绑定仅在本地生效。[Java 21 反射实验](docs/05-testing/experiments/service-model/method-catalog-reflection/README.md)及目录测试覆盖了继承、泛型和桥接行为。[序列化总体路线](docs/03-design/06A-序列化总体技术路线评审.md)已确认，优先采用 Jackson Core。[V2-05 综合实施合同与准入评审](docs/03-design/06H-序列化实施合同与准入评审.md)已获确认，[D2-SER-01～04](docs/04-development/tasks/D2-SER-序列化实施任务组.md#51-实施与验收记录) 已完成生产局部验收，包含可信方法计划、固定 Jackson Core 的六向 JSON 编解码、受限载体、错误体及组件替换装配。D1-03/04/05 错误、配置、时间及生命周期基础已就绪。D2-NET-01/02 已局部验收，覆盖固定帧/路由及真实 NIO 组帧。后续推进有限写与共享调用合同。
 
 | 模块 | 用途 | 当前直接依赖 |
 |---|---|---|
-| `span-rpc-core` | 原生 Java 核心 | Jackson Core 2.21.10；测试使用 JUnit Jupiter |
+| `span-rpc-core` | 原生 Java 核心 | Jackson Core 2.21.10、Netty 4.2.22.Final（transport / buffer）；测试使用 JUnit Jupiter |
 | `span-rpc-registry-nacos` | Nacos 适配 | `span-rpc-core` |
 | `span-rpc-examples` | 示例应用 | `span-rpc-core`、`span-rpc-registry-nacos` |
 
@@ -57,3 +57,5 @@ mvn clean verify org.apache.maven.plugins:maven-dependency-plugin:3.8.1:tree
 先确认需求，再进行概要设计、模块设计、实现与测试。参考 Dubbo 的设计思想，不要求兼容 Dubbo 协议。核心框架独立于 Spring，后续提供 Spring Boot 集成。
  
 详见[最终需求审查报告](docs/01-requirements/review/07-最终需求审查报告.md)。
+
+Windows 环境若 JDK Selector 报内部唤醒连接错误，可为 Maven 测试 JVM 指定短的工作区 socket 临时路径。命令和复现证据见 [D2-NET-02 验收](docs/04-development/tasks/D2-NET-网络与协议实施任务组.md#31-实施与验收)。
