@@ -5,6 +5,10 @@ import edu.swu.fcj.spanrpc.codec.CodecAssembly;
 import edu.swu.fcj.spanrpc.codec.CodecFailure;
 import edu.swu.fcj.spanrpc.config.SerializationConfig;
 import edu.swu.fcj.spanrpc.config.TransportConfig;
+import edu.swu.fcj.spanrpc.config.LifecycleConfig;
+import edu.swu.fcj.spanrpc.error.RpcErrorCode;
+import edu.swu.fcj.spanrpc.lifecycle.CleanupReport;
+import edu.swu.fcj.spanrpc.lifecycle.LifecycleModel;
 import edu.swu.fcj.spanrpc.model.MethodCatalog;
 import edu.swu.fcj.spanrpc.model.MethodSignature;
 import edu.swu.fcj.spanrpc.model.ServiceMethod;
@@ -35,6 +39,8 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Queue;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -46,6 +52,24 @@ public class InstanceCapacityProbeTest {
     private static final BooleanSupplier RUNNING = () -> false;
 
     public interface Api { String echo(); }
+
+    public interface DtoApi {
+        ProbeValue result();
+        void done();
+    }
+
+    public static final class ProbeValue {
+        private static final ThreadLocal<Runnable> ON_SET = new ThreadLocal<>();
+        private String name;
+
+        public String getName() { return name; }
+
+        public void setName(String name) {
+            Runnable hook = ON_SET.get();
+            if (hook != null) hook.run();
+            this.name = name;
+        }
+    }
 
     @Test void registrationWakeTailAndTimerCancellationAreCountedSeparately() throws Exception {
         try (var fixture = new Fixture()) {
@@ -215,6 +239,159 @@ public class InstanceCapacityProbeTest {
         }
     }
 
+    @Test void saturatedRoleKeepsClaimedResponseAndDirectoryUntilFaultedRecoveryActuallyExits() throws Exception {
+        var clock = new AtomicLong();
+        var lifecycle = new LifecycleModel(clock::get, new LifecycleConfig(100, 10, 1));
+        assertTrue(lifecycle.finishStart(lifecycle.beginStart(), null));
+        try (var fixture = new Fixture()) {
+            var directories = new DirectorySlots(fixture.protocol);
+            var work = new StageSlots(2, 3, 3);
+            var workers = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(1));
+            var enteredSetter = new CountDownLatch(1);
+            var faultNow = new CountDownLatch(1);
+            var loopPaused = new CountDownLatch(1);
+            var runControl = new CountDownLatch(1);
+            var tailDone = new CountDownLatch(2);
+            try (var strings = directories.prepare(Api.class, "echo");
+                 var dto = directories.prepare(DtoApi.class, "result")) {
+                assertEquals(new DirectoryCounts(2, 3, 0), directories.snapshot());
+                assertNull(directories.prepare(Api.class, "echo"));
+
+                var delivered = assertAdmitted(work);
+                var ready = workers.submit(() -> {
+                    try (var use = strings.borrow(); var frame = fixture.receive(bytes(use.reply(1, "ready", fixture.ledger)))) {
+                        return new Delivery((String) use.decode(frame), delivered);
+                    } finally { delivered.workDone(); }
+                }).get(5, TimeUnit.SECONDS);
+                try (ready) {
+                    var value = new ProbeValue();
+                    value.setName("retained");
+                    try (var running = claim(fixture, dto, work, 2, value);
+                         var queued = claim(fixture, dto, work, 3, value)) {
+                        var executing = workers.submit(() -> {
+                            try (running) {
+                                ProbeValue.ON_SET.set(() -> {
+                                    enteredSetter.countDown();
+                                    await(faultNow);
+                                    throw new IllegalStateException("Injected DTO setter fault");
+                                });
+                                var fault = assertThrows(CodecFailure.class, running::decode);
+                                assertEquals(CodecFailure.Reason.ACCESS, fault.reason());
+                                assertFalse(running.end(RpcErrorCode.CONVERSION));
+                            } finally { ProbeValue.ON_SET.remove(); }
+                        });
+                        try {
+                            await(enteredSetter);
+                            Runnable pendingRecovery = () -> {
+                                try (queued) { fail("Recovery escaped the queue for " + queued.frame.header().requestId()); }
+                            };
+                            workers.execute(pendingRecovery);
+                            assertEquals(1, workers.getQueue().size());
+                            assertEquals(new Stages(2, 3, 3), work.snapshot());
+                            assertEquals(new DirectoryCounts(2, 3, 2), directories.snapshot());
+                            assertNull(work.tryAdmit());
+                            assertNull(directories.prepare(DtoApi.class, "result"));
+
+                            byte[] partial = bytes(dto.reply(4, value, fixture.ledger));
+                            int beforePartial = fixture.ledger.held();
+                            fixture.socket.getOutputStream().write(Arrays.copyOf(partial, HEADER + 1));
+                            until(() -> fixture.ledger.held() == beforePartial + partial.length);
+                            var loop = fixture.loop;
+                            var timer = loop.submit(() -> {
+                                assertEquals(1, loop.scheduledCount());
+                                return loop.schedule(() -> fail("Queued call timer must be cancelled"), 1, TimeUnit.MINUTES);
+                            }).get(5, TimeUnit.SECONDS);
+                            try (var write = fixture.mailbox.prepare(strings.reply(5, "pending-write", fixture.ledger), RUNNING)) {
+                                loop.execute(() -> { loopPaused.countDown(); await(runControl); });
+                                await(loopPaused);
+                                assertEquals(TxMailbox.Admission.ACCEPTED, fixture.mailbox.tryAdmit(write,
+                                        Deadline.afterMillis(NanoClock.SYSTEM, 5000)));
+                                fixture.mailbox.requestDrain();
+                                var registering = fixture.endpoint.connect(fixture.address, 2000);
+                                assertTrue(timer.cancel(false));
+                                loop.executeAfterEventLoopIteration(tailDone::countDown);
+                                loop.executeAfterEventLoopIteration(tailDone::countDown);
+                                assertEquals(new Counts(3, 2, 2), Counts.read(loop));
+                                int occupied = 2 * NioEndpoint.CONNECTION_BYTES + running.frame.header().frameLength()
+                                        + queued.frame.header().frameLength() + partial.length + write.header().frameLength();
+                                assertEquals(occupied, fixture.ledger.held());
+                                var owner = lifecycle.beginClose();
+                                work.seal();
+                                directories.seal();
+                                strings.close();
+                                dto.close();
+                                assertNull(dto.borrow());
+                                assertTrue(running.end(RpcErrorCode.CLOSING));
+                                assertTrue(queued.end(RpcErrorCode.CLOSING));
+                                var closed = fixture.channel.close();
+                                assertFalse(closed.isDone());
+                                var peak = Counts.read(loop);
+                                assertEquals(new Counts(4, 2, 2), peak);
+                                assertThrows(RejectedExecutionException.class, () -> loop.execute(() -> {}));
+                                assertThrows(RejectedExecutionException.class, () -> loop.executeAfterEventLoopIteration(() -> {}));
+
+                                runControl.countDown();
+                                assertTrue(closed.await(5, TimeUnit.SECONDS));
+                                assertTrue(closed.isSuccess());
+                                await(tailDone);
+                                until(registering::isDone);
+                                assertTrue(registering.isSuccess());
+                                fixture.endpoint.close();
+                                assertTrue(fixture.endpoint.terminationFuture().await(5, TimeUnit.SECONDS));
+                                assertEquals(new Counts(0, 0, 0), Counts.read(loop));
+                                assertEquals(0, fixture.writes.outstanding());
+                                assertTrue(write.outcome().isPresent());
+                                assertTrue(workers.remove(pendingRecovery));
+                                queued.close();
+                                workers.shutdown();
+                                fixture.codec.close();
+
+                                clock.set(1_000_000);
+                                assertTrue(owner.deadline().expired());
+                                var residue = snapshot(fixture, work, directories);
+                                assertEquals(new Residue(new Stages(1, 2, 2), new DirectoryCounts(1, 2, 1), 2,
+                                        running.frame.header().frameLength()), residue);
+                                // 运行中的领取、已恢复待交付结果、退休目录和待关闭组件是四个所有者。
+                                // Codec 的活动使用与运行中的领取重叠，只在分项观察中出现。
+                                int runningOwner = executing.isDone() ? 0 : 1;
+                                int waitingDelivery = ready.closed ? 0 : 1;
+                                long componentOwner = residue.codecResponsibilities() - runningOwner;
+                                var report = lifecycle.finishClose(owner, new CleanupReport(
+                                        runningOwner + waitingDelivery + residue.directories().directories() + componentOwner, 0));
+                                assertEquals("ready", ready.value());
+                                ready.close();
+                                assertEquals(new Stages(1, 1, 1), work.snapshot());
+                                faultNow.countDown();
+                                executing.get(5, TimeUnit.SECONDS);
+                                assertEquals(RpcErrorCode.CLOSING, queued.terminal.get());
+                                assertEquals(RpcErrorCode.CLOSING, running.terminal.get());
+                                assertEquals(new Residue(new Stages(0, 0, 0), new DirectoryCounts(0, 0, 0), 0, 0),
+                                        snapshot(fixture, work, directories));
+                                assertSame(report, lifecycle.finishClose(owner, new CleanupReport(0, 0)));
+                                assertEquals(4, report.remainingLocalResponsibilities());
+                                System.out.printf("G1/G3 joint saturation: peak=%s, admittedBytes=%d, close=%s, final report=%s%n",
+                                        peak, occupied, residue, report);
+                            }
+                        } finally {
+                            running.end(RpcErrorCode.CLOSING);
+                            faultNow.countDown();
+                            runControl.countDown();
+                            executing.get(5, TimeUnit.SECONDS);
+                        }
+                    } finally {
+                        faultNow.countDown();
+                        runControl.countDown();
+                    }
+                }
+            } finally {
+                faultNow.countDown();
+                runControl.countDown();
+                workers.shutdown();
+                assertTrue(workers.awaitTermination(5, TimeUnit.SECONDS));
+            }
+        }
+    }
+
     @Test void valueAndDeliveryLimitsIndependentlyRejectWithoutTakingWork() {
         for (var limits : List.of(new Stages(3, 1, 3), new Stages(3, 3, 1))) {
             var slots = new StageSlots(limits.work(), limits.value(), limits.delivery());
@@ -230,6 +407,186 @@ public class InstanceCapacityProbeTest {
             recovered.workDone();
             recovered.dispose();
             assertEquals(new Stages(0, 0, 0), slots.snapshot());
+        }
+    }
+
+    private static RecoveryClaim claim(Fixture fixture, DirectorySlots.Directory directory, StageSlots work,
+                                       long id, ProbeValue value) throws Exception {
+        var permit = assertAdmitted(work);
+        var directoryUse = directory.borrow();
+        assertNotNull(directoryUse);
+        FrameLease frame = null;
+        try {
+            frame = fixture.receive(bytes(directoryUse.reply(id, value, fixture.ledger)));
+            assertEquals(id, frame.header().requestId());
+            assertEquals(WireProtocol.RESPONSE, frame.header().kind());
+            assertEquals(WireProtocol.JSON, frame.header().encoding());
+            assertEquals(WireProtocol.VALUE, frame.header().status());
+            return new RecoveryClaim(frame, directoryUse, permit);
+        } catch (Exception | AssertionError failure) {
+            if (frame != null) frame.close();
+            directoryUse.close();
+            permit.workDone();
+            permit.dispose();
+            throw failure;
+        }
+    }
+
+    private static byte[] bytes(OutboundFrame frame) throws CodecFailure {
+        try (frame) {
+            var buffer = ByteBuffer.allocate(frame.header().frameLength());
+            frame.writeTo(buffer);
+            return buffer.array();
+        }
+    }
+
+    private static StageSlots.Permit assertAdmitted(StageSlots work) {
+        var permit = work.tryAdmit();
+        assertNotNull(permit);
+        return permit;
+    }
+
+    private record Residue(Stages stages, DirectoryCounts directories, long codecResponsibilities, int bytes) {}
+
+    private static Residue snapshot(Fixture fixture, StageSlots work, DirectorySlots directories) {
+        return new Residue(work.snapshot(), directories.snapshot(),
+                fixture.codec.cleanupSnapshot().remainingLocalResponsibilities(), fixture.ledger.held());
+    }
+
+    private static final class RecoveryClaim implements AutoCloseable {
+        private final AtomicReference<RpcErrorCode> terminal = new AtomicReference<>();
+        private final DirectorySlots.Use directory;
+        private final StageSlots.Permit permit;
+        private FrameLease frame;
+
+        RecoveryClaim(FrameLease frame, DirectorySlots.Use directory, StageSlots.Permit permit) {
+            this.frame = frame;
+            this.directory = directory;
+            this.permit = permit;
+        }
+
+        Object decode() throws CodecFailure { return directory.decode(frame); }
+
+        boolean end(RpcErrorCode code) { return terminal.compareAndSet(null, code); }
+
+        @Override public synchronized void close() {
+            if (frame == null) return;
+            frame.close();
+            frame = null;
+            directory.close();
+            permit.workDone();
+            permit.dispose();
+        }
+    }
+
+    private record DirectoryCounts(int directories, int methods, int borrowers) {}
+
+    // 隔离保有量模型，实际准备与解码均由生产 ProtocolAssembly 执行。
+    private static final class DirectorySlots {
+        private final ProtocolAssembly protocol;
+        private int directories;
+        private int methods;
+        private int borrowers;
+        private boolean sealed;
+
+        DirectorySlots(ProtocolAssembly protocol) { this.protocol = protocol; }
+
+        Directory prepare(Class<?> type, String name) {
+            synchronized (this) {
+                if (sealed || directories == 2) return null;
+                directories++;
+            }
+            try {
+                var catalog = MethodCatalog.inspect(type);
+                var prepared = protocol.prepare(catalog);
+                var method = catalog.find(new MethodSignature(name, List.of())).orElseThrow();
+                var directory = new Directory(prepared, method);
+                synchronized (this) {
+                    if (sealed) {
+                        directories--;
+                        return null;
+                    }
+                    methods += prepared.entries().size();
+                    return directory;
+                }
+            } catch (RuntimeException | Error failure) {
+                synchronized (this) { directories--; }
+                throw failure;
+            }
+        }
+
+        synchronized void seal() { sealed = true; }
+
+        synchronized DirectoryCounts snapshot() {
+            return new DirectoryCounts(directories, methods, borrowers);
+        }
+
+        final class Directory implements AutoCloseable {
+            private ProtocolAssembly.PreparedService prepared;
+            private ServiceMethod method;
+            private int uses;
+            private boolean retired;
+
+            Directory(ProtocolAssembly.PreparedService prepared, ServiceMethod method) {
+                this.prepared = prepared;
+                this.method = method;
+            }
+
+            Use borrow() {
+                synchronized (DirectorySlots.this) {
+                    if (sealed || retired) return null;
+                    uses++;
+                    borrowers++;
+                    return new Use(this);
+                }
+            }
+
+            OutboundFrame reply(long id, Object value, Ledger capacity) throws CodecFailure {
+                try (var use = borrow()) {
+                    assertNotNull(use);
+                    return use.reply(id, value, capacity);
+                }
+            }
+
+            @Override public void close() {
+                synchronized (DirectorySlots.this) {
+                    retired = true;
+                    releaseIfUnused();
+                }
+            }
+
+            private void releaseIfUnused() {
+                if (!retired || uses != 0 || prepared == null) return;
+                methods -= prepared.entries().size();
+                prepared = null;
+                method = null;
+                directories--;
+            }
+        }
+
+        final class Use implements AutoCloseable {
+            private Directory owner;
+
+            Use(Directory owner) { this.owner = owner; }
+
+            Object decode(FrameLease frame) throws CodecFailure {
+                var bytes = frame.borrowBytes();
+                return protocol.readValue(owner.prepared, owner.method, bytes, 0, bytes.length, RUNNING);
+            }
+
+            OutboundFrame reply(long id, Object value, Ledger capacity) throws CodecFailure {
+                return protocol.writeValue(owner.prepared, owner.method, id, value, capacity, RUNNING);
+            }
+
+            @Override public void close() {
+                synchronized (DirectorySlots.this) {
+                    if (owner == null) return;
+                    owner.uses--;
+                    borrowers--;
+                    owner.releaseIfUnused();
+                    owner = null;
+                }
+            }
         }
     }
 
@@ -285,6 +642,7 @@ public class InstanceCapacityProbeTest {
     private static final class Delivery implements AutoCloseable {
         private String value;
         private final StageSlots.Permit permit;
+        private boolean closed;
 
         Delivery(String value, StageSlots.Permit permit) {
             this.value = value;
@@ -294,6 +652,8 @@ public class InstanceCapacityProbeTest {
         String value() { return value; }
 
         @Override public void close() {
+            if (closed) return;
+            closed = true;
             value = null;
             permit.dispose();
         }
@@ -356,10 +716,8 @@ public class InstanceCapacityProbeTest {
         final TxMailbox mailbox;
         private final CodecAssembly codec = CodecAssembly.openDefault(SerializationConfig.defaults());
         private final ProtocolAssembly protocol = new ProtocolAssembly(CONFIG, codec);
-        private final MethodCatalog catalog = MethodCatalog.inspect(Api.class);
-        private final ProtocolAssembly.PreparedService service = protocol.prepare(catalog);
-        private final ServiceMethod method =
-                catalog.find(new MethodSignature("echo", List.of())).orElseThrow();
+        private final DirectorySlots stringDirectories = new DirectorySlots(protocol);
+        private DirectorySlots.Directory stringDirectory;
 
         Fixture() throws Exception {
             listener.bind(new InetSocketAddress("127.0.0.1", 0));
@@ -375,27 +733,34 @@ public class InstanceCapacityProbeTest {
         }
 
         OutboundFrame reply(long id, String value) throws CodecFailure {
-            return protocol.writeValue(service, method, id, value, ledger, RUNNING);
+            return stringDirectory().reply(id, value, ledger);
         }
 
         byte[] bytes(long id, String value) throws Exception {
-            try (var reply = reply(id, value)) {
-                var buffer = ByteBuffer.allocate(reply.header().frameLength());
-                reply.writeTo(buffer);
-                return buffer.array();
-            }
+            return InstanceCapacityProbeTest.bytes(reply(id, value));
         }
 
         FrameLease receive(long id, String value) throws Exception {
-            socket.getOutputStream().write(bytes(id, value));
+            return receive(bytes(id, value));
+        }
+
+        FrameLease receive(byte[] bytes) throws Exception {
+            socket.getOutputStream().write(bytes);
             var frame = inbound.poll(5, TimeUnit.SECONDS);
             assertNotNull(frame);
             return frame;
         }
 
         String decode(FrameLease frame) throws CodecFailure {
-            var data = frame.borrowBytes();
-            return (String) protocol.readValue(service, method, data, 0, data.length, RUNNING);
+            try (var use = stringDirectory().borrow()) {
+                assertNotNull(use);
+                return (String) use.decode(frame);
+            }
+        }
+
+        private synchronized DirectorySlots.Directory stringDirectory() {
+            if (stringDirectory == null) stringDirectory = stringDirectories.prepare(Api.class, "echo");
+            return stringDirectory;
         }
 
         @Override public void close() throws Exception {
@@ -405,6 +770,7 @@ public class InstanceCapacityProbeTest {
                 FrameLease frame;
                 while ((frame = inbound.poll()) != null) frame.close();
             } finally {
+                if (stringDirectory != null) stringDirectory.close();
                 try (codec; listener; socket) { }
             }
         }
