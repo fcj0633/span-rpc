@@ -1,6 +1,6 @@
 # 06I RPC 帧与路由协议详细设计
 
-**DESIGN-PRO · 2026-12-24 · 需求基线1.10 / Java21 · 评审候选，待负责人确认。** 输入 [a86d498](https://github.com/fcj0633/span-rpc/commit/a86d49846e1f61cd0d9fb3b8453c0ebaf5d72624)。承接 [06 §5.2/6](06-RPC协议与序列化设计.md)、[06H §11](06H-序列化实施合同与准入评审.md)、[02 服务身份与方法模型](02-服务身份与方法模型.md)及 D1-03/04/05。网络组帧及发送责任见 [07](07-Netty网络通信设计.md)，实验见 [V3](../05-testing/experiments/transport/netty-framing-and-ownership/README.md)。本次给出可执行候选、兼容影响及剩余门槛，待明确授权后实施。
+**DESIGN-PRO · 2026-12-24 · 需求基线1.10 / Java21 · D2-NET-01 本地协议合同已实施。** 输入 [a86d498](https://github.com/fcj0633/span-rpc/commit/a86d49846e1f61cd0d9fb3b8453c0ebaf5d72624)。承接 [06 §5.2/6](06-RPC协议与序列化设计.md)、[06H §11](06H-序列化实施合同与准入评审.md)、[02 服务身份与方法模型](02-服务身份与方法模型.md)及 D1-03/04/05。网络组帧及发送责任见 [07](07-Netty网络通信设计.md)，实验见 [V3](../05-testing/experiments/transport/netty-framing-and-ownership/README.md)。本文件定义 D2-NET-01 的已采用线合同以及真实网络集成前置。
 
 ## 1. 问题、需求及方案比较
 
@@ -50,7 +50,7 @@ int frameBytes = 24 + routeLength + bodyLength; // all operands validated
 int bodyLimit = maxFrameBytes - 24 - routeLength;
 ```
 
-推荐 M 默认1 MiB，可配置128字节～16 MiB（候选，待负责人确认）。128 B 足以容纳小请求及固定错误模板，但不保证任意服务签名、业务参数或错误送达；实际剩余容量再检查。完整 M 边界已在实验中验证1 KiB及1 MiB，16 MiB 作为候选工程上限，生产须补最大帧及配置/实例容量组合测试。R_max 独立硬上限64 KiB，固定头均按 H=24 计。请求最少由合法路由和非空业务体形成，响应 VOID 为恰好24 B。
+推荐 M 默认1 MiB，可配置128字节～16 MiB（D2-NET-01 已采用）。128 B 足以容纳小请求及固定错误模板，但不保证任意服务签名、业务参数或错误送达；实际剩余容量再检查。完整 M 边界已在实验中验证1 KiB及1 MiB，16 MiB 作为候选工程上限，生产须补最大帧及配置/实例容量组合测试。R_max 独立硬上限64 KiB，固定头均按 H=24 计。请求最少由合法路由和非空业务体形成，响应 VOID 为恰好24 B。
 
 | 方案 | 评价 |
 |---|---|
@@ -72,7 +72,7 @@ int bodyLimit = maxFrameBytes - 24 - routeLength;
 
 路由总长度≤min(65536,M-H)，count 在预分配列表前核对≤255且 count≤剩余/3（每项最少2字节长度+1字节数据）。每个字段先检查2字节可读、长度非零且≤剩余，再在小段内以 CharsetDecoder REPORT 严格恢复，包括合法 Unicode（不规范化、不 trim、不忽略大小写）。沿用 ServiceIdentity/MethodSignature 原有非空、非 blank、无首尾空白校验；禁止非法 UTF-8/超量/未耗尽/剩余字段。名称本地输出采用 CharsetEncoder REPORT；发送前以有界 UTF-8 长度扫描和剩余限额预检，实际路由数组先取得容量再分配；生产不得按远端长度任意分配或引入无界缓存。实验小型 DataOutputStream 是语义夹具，生产不采用其无显式增长许可的实现。
 
-准备引用和暴露时对可信目录适用方法执行相同名称可编码性及路由最小空间预检，保留 TypeShape/MethodPlan 与原有 PlanEntry；建议路由不可编码或 M 无法容纳路由+最小业务根的单方法不可用，全不可用时引用/暴露失败，诊断有界。该限制会拒绝极长合法 Java 名称或签名，影响仅协议准入，需负责人确认。禁止为每方法默认缓存最大路由数组；首版按调用准备，若缓存需进入实例元数据预算。接收后用完整 ServiceIdentity 与 MethodSignature 从本地目录精确查找，不调用 Class.forName，不使用网络返回类型或业务对象决定方法。
+准备引用和暴露时对可信目录适用方法执行相同名称可编码性及路由最小空间预检，保留 TypeShape/MethodPlan 与原有 PlanEntry；建议路由不可编码或 M 无法容纳路由+最小业务根的单方法不可用，全不可用时引用/暴露失败，诊断有界。该限制会拒绝极长合法 Java 名称或签名，作用范围为本地协议准入。禁止为每方法默认缓存最大路由数组；首版按调用准备，若缓存需进入实例元数据预算。接收后用完整 ServiceIdentity 与 MethodSignature 从本地目录精确查找，不调用 Class.forName，不使用网络返回类型或业务对象决定方法。
 
 ## 4. 业务区、错误和发送前验证
 
@@ -106,4 +106,10 @@ int bodyLimit = maxFrameBytes - 24 - routeLength;
 
 在 core 的 protocol 包内建议本地不可变 FrameHeader（kind、encoding、status、requestId、routeLength、bodyLength）、RequestRoute（ServiceIdentity、MethodSignature）、WireProtocol 固定码与长度校验/头路由编码。头从24个已知字节按大端解析；安全布局判定与分支合法性分成两个明确步骤，后者仍需本地调用计划。路由接口接收已接纳 byte[]/offset/length，按区段限制；生产写入采用已取得许可的目标缓冲，避免任意扩容。网络层只负责承接完整协议帧，不持 BeanIndex/业务目标，不重复 JSON 解析。
 
-本地实验 F1～F7 获得拆分、组合、边界、实际 CodecAssembly、路由 Unicode、部分帧及物理 backing 证据。实际 1 KiB/1 MiB 边界，路由样例103 B。16 MiB、全部路由边界（极长/255槽）、完整分支矩阵、无匹配/方向及本地目录准入由 [D2-NET-01](../04-development/tasks/D2-NET-网络与协议实施任务组.md) 执行。当前只形成候选，协议布局、默认 M/R、非法方向/未知编码处置与路由不可用规则待确认；G1/G3 继续按07门槛，G2不在本次关闭。
+本地实验 F1～F7 获得拆分、组合、边界、实际 CodecAssembly、路由 Unicode、部分帧及物理 backing 证据。实际 1 KiB/1 MiB 边界，路由样例103 B。[D2-NET-01](../04-development/tasks/D2-NET-网络与协议实施任务组.md#21-实施与验收) 已验证16 MiB头边界、64 KiB路由及255槽、局部分支与目录准入；实际16 MiB网络组帧及无匹配响应处置随对应角色验证。固定布局、M/R 与路由不可用规则已实现，涉及连接方向、未知编码及真实响应匹配的处置由角色协调验证。G1/G3 继续按07门槛，G2不在本次关闭。
+
+### 6.1 实施接口
+
+WireProtocol 在读取头部时只校验安全布局、ID 和长度，保留状态、编码用于后续 checkBranch。读取成功才推进原 ByteBuffer，始终使用固定大端。WireProtocol.routeLength 对 UTF-16 文本执行有界 UTF-8 长度预检，writeRoute 写入调用方已接纳的精确区段，不分配逐字段编码数组。读取采用严格 UTF-8、局部区段、固定限额，重复参数类型按签名的有序槽保留。
+
+ProtocolAssembly.prepare 以已有 CodecAssembly.PreparedMethods 为基础，将可恢复但线表示不可用的方法记录为 PlanEntry.Unsupported(ROUTE)。只保存可用路由的长度，不缓存编码数组。全不可用时报告固定 METHOD_UNSUPPORTED 诊断。出站 OutboundFrame 持有原 SealedBody，可写至调用方的已接纳目标；close 释放实际许可。入站已接纳的完整帧由原持有者管理，装配在精确偏移借用业务区并复用 CodecAssembly。readArguments 返回已恢复的可信方法、参数和已验证的头。响应转换前由调用方完成连接及尝试匹配。VOID 不读取业务体，ERROR 继续使用独立两槽合同。详见[任务验收](../04-development/tasks/D2-NET-网络与协议实施任务组.md#21-实施与验收)。

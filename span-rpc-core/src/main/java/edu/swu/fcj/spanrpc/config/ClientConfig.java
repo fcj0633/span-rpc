@@ -13,15 +13,18 @@ public final class ClientConfig {
     private final CallPolicy defaultPolicy;
     private final SerializationConfig serialization;
     private final LifecycleConfig lifecycle;
+    private final TransportConfig transport;
 
     private ClientConfig(RegistryMode mode, RegistrySettings registry, int connectTimeoutMillis,
-                         CallPolicy defaultPolicy, SerializationConfig serialization, LifecycleConfig lifecycle) {
+                         CallPolicy defaultPolicy, SerializationConfig serialization, LifecycleConfig lifecycle,
+                         TransportConfig transport) {
         this.mode = mode;
         this.registry = registry;
         this.connectTimeoutMillis = connectTimeoutMillis;
         this.defaultPolicy = defaultPolicy;
         this.serialization = serialization;
         this.lifecycle = lifecycle;
+        this.transport = transport;
     }
 
     public static ClientConfig create(RegistryMode mode, RegistrySettings registry, Integer connectTimeoutMillis,
@@ -31,6 +34,12 @@ public final class ClientConfig {
 
     public static ClientConfig create(RegistryMode mode, RegistrySettings registry, Integer connectTimeoutMillis,
                                       CallOverrides overrides, SerializationConfig serialization, LifecycleConfig lifecycle) {
+        return create(mode, registry, connectTimeoutMillis, overrides, serialization, lifecycle, null);
+    }
+
+    public static ClientConfig create(RegistryMode mode, RegistrySettings registry, Integer connectTimeoutMillis,
+                                      CallOverrides overrides, SerializationConfig serialization, LifecycleConfig lifecycle,
+                                      TransportConfig transport) {
         Objects.requireNonNull(mode, "client.mode");
         mode.validateRegistry(registry);
         mode.validateOverrides(overrides);
@@ -40,7 +49,8 @@ public final class ClientConfig {
         }
         return new ClientConfig(mode, registry, connect, CallPolicy.defaults().override(overrides),
                 serialization == null ? SerializationConfig.defaults() : serialization,
-                lifecycle == null ? LifecycleConfig.defaults() : lifecycle);
+                lifecycle == null ? LifecycleConfig.defaults() : lifecycle,
+                transport == null ? TransportConfig.defaults() : transport);
     }
 
     /** 只准备可信声明和有效策略。实际角色接纳、代理创建及网络操作由调用层负责。 */
@@ -69,4 +79,5 @@ public final class ClientConfig {
     public CallPolicy defaultPolicy() { return defaultPolicy; }
     public SerializationConfig serialization() { return serialization; }
     public LifecycleConfig lifecycle() { return lifecycle; }
+    public TransportConfig transport() { return transport; }
 }

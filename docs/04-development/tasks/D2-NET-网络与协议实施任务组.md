@@ -1,6 +1,6 @@
 # D2-NET 网络与协议实施任务组
 
-2026-12-24 · V3 / D1.5-G1/G3 / D2 · 候选实施计划，待负责人确认与逐项授权。输入 [a86d498](https://github.com/fcj0633/span-rpc/commit/a86d49846e1f61cd0d9fb3b8453c0ebaf5d72624)，需求1.10 / Java21。依据 [06I](../../03-design/06I-RPC帧与路由协议设计.md)、[07](../../03-design/07-Netty网络通信设计.md)、[共享合同08](../../02-architecture/08-跨模块关键合同与验证门槛.md)。V3 [独立实验及当前证据](../../05-testing/experiments/transport/netty-framing-and-ownership/README.md)。D2-SER-01～04 已通过局部验收；D2-SER-05 原门槛保留。
+2026-12-24 · V3 / D1.5-G1/G3 / D2 · D2-NET-01 局部实现完成，后续任务按各自准入。输入 [a86d498](https://github.com/fcj0633/span-rpc/commit/a86d49846e1f61cd0d9fb3b8453c0ebaf5d72624)，需求1.10 / Java21。依据 [06I](../../03-design/06I-RPC帧与路由协议设计.md)、[07](../../03-design/07-Netty网络通信设计.md)、[共享合同08](../../02-architecture/08-跨模块关键合同与验证门槛.md)。V3 [独立实验及当前证据](../../05-testing/experiments/transport/netty-framing-and-ownership/README.md)。D2-SER-01～04 已通过局部验收；D2-SER-05 原门槛保留。
 
 ## 1. 任务依赖与推荐顺序
 
@@ -20,7 +20,7 @@ flowchart TD
 
 ## 2. D2-NET-01 固定帧与路由协议
 
-**依据** PRO-02/04～08、RPC-02/04/05、CON-02、ERR-02、RES-04、ACC-03～06/22 局部；06I §2～5。前置：负责人确认协议布局、码值、M/R、路由不可用与异常分支规则，明确授权。无新增 Netty 生产依赖。
+**依据** PRO-02/04～08、RPC-02/04/05、CON-02、ERR-02、RES-04、ACC-03～06/22 局部；06I §2～5。负责人指示按计划执行，按06I已提出的候选实施本任务。无新增 Netty 生产依赖。
 
 **实施** 在 core protocol 包实现固定24 B头值、明确码表、安全长度算法、分支与路由有界编解码；规范配置 maxFrameBytes 与 partialFrameTimeoutMillis 的实例级候选合同（先实现 M 适用部分，可按04/06A扩展 TransportConfig）；以本地目录/ServiceIdentity/MethodSignature 核对完整名称及候选准入，利用原 PlanEntry 混合目录语义处理不可编码路由。准备路由/写体的 B 算术，消费现有 CodecAssembly，不改业务值合同。对外响应状态与实际调用关联的生产协调留 D3/D4。
 
@@ -33,6 +33,20 @@ flowchart TD
 | NET01-A05 准备/失败 | 真实目录合法及路由不可编码混合兼容、全不支持、低 M 和失败诊断；回归151项、F1～F7 |
 
 验收通过仅表示协议字段/路由及局部边界生产就绪。完整消息传输、跨进程及角色行为另验收。
+
+### 2.1 实施与验收
+
+2026-12-24，按负责人指示从 [06520d5](https://github.com/fcj0633/span-rpc/commit/06520d50bbc4e3bb541ae01f930289611091e598) 的干净 master 继续执行。core 新增 protocol 包中的 FrameHeader、WireProtocol、RequestRoute、ProtocolAssembly、OutboundFrame、ProtocolException，以及 TransportConfig。ClientConfig/ServerConfig 原创建入口保留并委托到带 TransportConfig 的创建入口。按06I实现固定24 B头及两阶段安全边界/分支校验、64 KiB严格 UTF-8 路由、局部 CodecAssembly 入出参及错误体对接、可信目录准入。协议组装直接写调用方已接纳的 ByteBuffer，业务体仍由原 SealedBody 及许可管理。
+
+| 验收项 | 前置、实际操作与结果 |
+|---|---|
+| NET01-A01 | 4个固定 golden hex，使用小端目标验证固定大端线格式；未知编码/状态安全框定后拒绝；4分支、正long ID及空VOID通过 |
+| NET01-A02 | M128/1MiB/16MiB 分别验证精确、少一和超一；负/组合溢出、R 65535/65536/65537、非法magic/version/kind/ID。仅用24字节头验证，边界测试无大额分配；V3 F6实测1MiB组帧 |
+| NET01-A03 | Unicode含补充字符、嵌套名、原始类型及数组、重复类型保序、0/255槽通过；256槽、非法序列、空白、截断、尾随及过长拒绝；完整可信签名查找，不加载线数据中的类名 |
+| NET01-A04 | 真实CodecAssembly：带非零偏移的参数回读，B精确与少一、null/void/ERROR/未知码、错误分支和截断，目标少一失败且位置不变，业务体许可归零 |
+| NET01-A05 | M128的真实混合目录保留Ready，无法编码路由为Unsupported(ROUTE)，全不可用拒绝；其他装配的计划、未知服务/方法及损坏路由拒绝；默认/自定义实例快照通过 |
+
+Java21 根工程 `mvn -B -ntp clean verify org.apache.maven.plugins:maven-dependency-plugin:3.8.1:tree`、V3 `run.ps1` 均成功。主工程157项（新增6项），V3隔离实验13项，均0失败、0错误、0跳过；依赖树无Netty生产依赖。初次编译发现 PlanFailure 构造器为包内可见，改用协议层固定错误后完成全量复验。生产 Netty、实际 TCP 接入、部分帧期限的调度、G1/G3共享合同、双进程 M3、系统 ACC/PERF 仍依后续任务。16MiB 当前验证的是完整帧头边界，真实同尺寸组帧由 NET02-A02 执行。
 
 ## 3. D2-NET-02 NIO 基础与有界组帧
 
@@ -78,4 +92,4 @@ G1/G3 与 NET03 可交叉验证；任何外部前置未证部分仍待证。满�
 
 ## 6. 本次研究实际状态
 
-V3 候选技术研究、协议/网络详细设计及13项隔离实验已取得局部证据，具体报告含真实 NIO、JDK Selector 环境诊断、4.2.22 依赖树、准确容量结果与未证边界。01～03 生产任务尚未实施。复核设计候选及确认后优先授权 D2-NET-01，按 AGENTS.md 对每个独立任务执行相应实际测试、中文独立提交和远端 SHA 核对。正式需求、优先级、全局风险门槛及生产依赖维持基线。
+V3 候选技术研究、协议/网络详细设计及13项隔离实验已取得局部证据，具体报告含真实 NIO、JDK Selector 环境诊断、4.2.22 依赖树、准确容量结果与未证边界。D2-NET-01 已通过局部生产验收，02～03按各自前置推进，按 AGENTS.md 对每个独立任务执行相应实际测试、中文独立提交和远端 SHA 核对。正式需求、优先级、全局风险门槛及生产依赖维持基线。

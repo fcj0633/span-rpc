@@ -16,15 +16,18 @@ public final class ServerConfig {
     private final IpEndpoint advertised;
     private final SerializationConfig serialization;
     private final LifecycleConfig lifecycle;
+    private final TransportConfig transport;
 
     private ServerConfig(RegistryMode mode, RegistrySettings registry, IpEndpoint listen,
-                         IpEndpoint advertised, SerializationConfig serialization, LifecycleConfig lifecycle) {
+                         IpEndpoint advertised, SerializationConfig serialization, LifecycleConfig lifecycle,
+                         TransportConfig transport) {
         this.mode = mode;
         this.registry = registry;
         this.listen = listen;
         this.advertised = advertised;
         this.serialization = serialization;
         this.lifecycle = lifecycle;
+        this.transport = transport;
     }
 
     public static ServerConfig create(RegistryMode mode, RegistrySettings registry, IpEndpoint listen,
@@ -34,6 +37,12 @@ public final class ServerConfig {
 
     public static ServerConfig create(RegistryMode mode, RegistrySettings registry, IpEndpoint listen,
                                       IpEndpoint advertised, SerializationConfig serialization, LifecycleConfig lifecycle) {
+        return create(mode, registry, listen, advertised, serialization, lifecycle, null);
+    }
+
+    public static ServerConfig create(RegistryMode mode, RegistrySettings registry, IpEndpoint listen,
+                                      IpEndpoint advertised, SerializationConfig serialization, LifecycleConfig lifecycle,
+                                      TransportConfig transport) {
         Objects.requireNonNull(mode, "server.mode");
         Objects.requireNonNull(listen, "server.listen");
         mode.validateRegistry(registry);
@@ -47,7 +56,8 @@ public final class ServerConfig {
         }
         return new ServerConfig(mode, registry, listen, advertised,
                 serialization == null ? SerializationConfig.defaults() : serialization,
-                lifecycle == null ? LifecycleConfig.defaults() : lifecycle);
+                lifecycle == null ? LifecycleConfig.defaults() : lifecycle,
+                transport == null ? TransportConfig.defaults() : transport);
     }
 
     /** 复用可信服务绑定准备，并在配置边界提供固定安全诊断。 */
@@ -85,4 +95,5 @@ public final class ServerConfig {
     public IpEndpoint advertised() { return advertised; }
     public SerializationConfig serialization() { return serialization; }
     public LifecycleConfig lifecycle() { return lifecycle; }
+    public TransportConfig transport() { return transport; }
 }
