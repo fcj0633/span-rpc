@@ -1,6 +1,6 @@
 # 07 Netty 网络通信详细设计（V3 / G1 / G3）
 
-**DESIGN-NET · 2026-12-24 · 需求1.10 / Java21 · D2-NET-02 NIO/组帧已实施，发送及共享合同继续按阶段取证。** 输入 [a86d498](https://github.com/fcj0633/span-rpc/commit/a86d49846e1f61cd0d9fb3b8453c0ebaf5d72624)，D1-01～05、D2-SER-01～04 已取得局部生产证据。依据 [概要设计08 §2、4](../02-architecture/08-跨模块关键合同与验证门槛.md)、[06I 帧与路由协议](06I-RPC帧与路由协议设计.md)、[05 时间与生命周期](05-时间与生命周期基础设计.md)、[06G/06H 序列化合同](06G-序列化资源保护与替换机制设计.md)。V3 独立实验见 [报告](../05-testing/experiments/transport/netty-framing-and-ownership/README.md)。本次不改变正式需求，不冻结未证共享合同。
+**DESIGN-NET · 2026-12-24 · 需求1.10 / Java21 · D2-NET-02/03 有界组帧与有限写已实施，角色共享合同继续按阶段取证。** 输入 [a86d498](https://github.com/fcj0633/span-rpc/commit/a86d49846e1f61cd0d9fb3b8453c0ebaf5d72624)，D1-01～05、D2-SER-01～04 已取得局部生产证据。依据 [概要设计08 §2、4](../02-architecture/08-跨模块关键合同与验证门槛.md)、[06I 帧与路由协议](06I-RPC帧与路由协议设计.md)、[05 时间与生命周期](05-时间与生命周期基础设计.md)、[06G/06H 序列化合同](06G-序列化资源保护与替换机制设计.md)。V3 独立实验见 [报告](../05-testing/experiments/transport/netty-framing-and-ownership/README.md)。本次不改变正式需求，不冻结未证共享合同。
 
 ## 1. 网络模块的职责与研究范围
 
@@ -172,4 +172,14 @@ G3-2 在真实 TCP 对端不读、SO_SNDBUF/RCVBUF 4096、8份1 MiB direct frame
 
 NioEndpoint 管理有限 NIO 线程组与物理监听或建连入口。服务端显式使用 NioServerSocketChannel 的 boss 处理接收子连接，单 accept 读批上限为1，进入 worker 注册之前取得同一实例的连接数槽和 8216 B 读/头包络，拒绝未注册 child 时就地关闭。正常连接在固定 pipeline 清除接收者及相应读责任后归还连接许可。注册 Promise 的监听器在提交前安装，使用 ImmediateEventExecutor，避免 worker 拒绝注册后清理仍依赖该 worker。关闭封闭入口，先终止 acceptor 再终止 worker；待注册连接进入回调时复核关闭，具体角色残余及关闭窗口仍依后续验证。
 
-FrameReceiver 对24 B头及同批首字节期限负责。头验证通过后 FrameAdmission 同时要求共享槽及实际长度字节许可，才分配精确数组。FrameLease 保存唯一责任，正常返回 true 的短后继入口取得该责任；拒绝或抛错立即归还，已交接帧可由后继持有到连接关闭之后。Netty 输入 ByteBuf 在同步读取退出时释放。当前保留固定头状态、最多一个部分帧和一个有效定时任务。真实 TCP、每个拆分点、16 MiB边界、定时及注册拒绝证据见[任务 §3.1](../04-development/tasks/D2-NET-网络与协议实施任务组.md#31-实施与验收)。生产发送接管及集成额度由 NET03 与 D2-SER-05 实现。
+FrameReceiver 对24 B头及同批首字节期限负责。头验证通过后 FrameAdmission 同时要求共享槽及实际长度字节许可，才分配精确数组。FrameLease 保存唯一责任，正常返回 true 的短后继入口取得该责任；拒绝或抛错立即归还，已交接帧可由后继持有到连接关闭之后。Netty 输入 ByteBuf 在同步读取退出时释放。当前保留固定头状态、最多一个部分帧和一个有效定时任务。真实 TCP、每个拆分点、16 MiB边界、定时及注册拒绝证据见[任务 §3.1](../04-development/tasks/D2-NET-网络与协议实施任务组.md#31-实施与验收)。有限发送接管见 §8.2，实例集成额度由 D2-SER-05 验证。
+
+### 8.2 D2-NET-03 实施接口
+
+`WriteAdmission` 同时约束共享写槽与实际字节数，从准备一直覆盖到 Netty 释放。对仍持有编码体的 `OutboundFrame`，`TxMailbox.prepare` 先取得目标许可再分配精确未池化 direct 缓冲，复制期间源和目标同时计量。准备结束归还源，返回绑定连接的 `PreparedWrite`；准备者关闭未移交帧时归还目标。准备、复制与释放均在接管锁外。
+
+`TxMailbox.attach` 在活跃 NIO 连接的 EventLoop 固定最前的内部 handler。接管顺序为 mailbox 锁、准备帧状态、局部资格检查、最终 Deadline 采样和固定环形队列发布。已提交的责任由队列负责，调用方退出共同协调边界后调用 `requestDrain`。发送流程合并唤醒，以 16 帧或 1 MiB 的短批为上限，首帧可独占一批，通道可写事件触发继续发送。
+
+drain 取得帧后，通过最前的 context 写入和 flush，将唯一引用交给 Netty。不可取消的内部 promise 在 Netty 释放引用后结算。账目只有在确认引用计数为零且字节许可成功归还时才恢复写槽。关闭或唤醒失败清除尚在队列中的责任，已交接帧由 Netty 完成或随实际 Channel 关闭释放；释放不确定时保留责任账目并暴露对应结果。Netty 4.2 的相关实现见 [ChannelOutboundBuffer](https://netty.io/4.2/xref/io/netty/channel/ChannelOutboundBuffer.html) 和 [AbstractChannel](https://netty.io/4.2/xref/io/netty/channel/AbstractChannel.html)。
+
+局部物理结果供未来角色协调者关联身份，调用终态仍由 G1 裁决。实例组合接纳、生命周期门闩、连接代际及关闭残余仍依 G1/G3 和 D2-SER-05。实际结果见[任务 §4.1](../04-development/tasks/D2-NET-网络与协议实施任务组.md#41-实施与验收).

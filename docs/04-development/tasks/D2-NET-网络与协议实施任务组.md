@@ -1,6 +1,6 @@
 # D2-NET 网络与协议实施任务组
 
-2026-12-24 · V3 / D1.5-G1/G3 / D2 · D2-NET-01/02 局部实现完成，后续任务按各自准入。输入 [a86d498](https://github.com/fcj0633/span-rpc/commit/a86d49846e1f61cd0d9fb3b8453c0ebaf5d72624)，需求1.10 / Java21。依据 [06I](../../03-design/06I-RPC帧与路由协议设计.md)、[07](../../03-design/07-Netty网络通信设计.md)、[共享合同08](../../02-architecture/08-跨模块关键合同与验证门槛.md)。V3 [独立实验及当前证据](../../05-testing/experiments/transport/netty-framing-and-ownership/README.md)。D2-SER-01～04 已通过局部验收；D2-SER-05 原门槛保留。
+2026-12-24 · V3 / D1.5-G1/G3 / D2 · D2-NET-01～03 已完成局部验收，后续任务按各自准入。输入 [a86d498](https://github.com/fcj0633/span-rpc/commit/a86d49846e1f61cd0d9fb3b8453c0ebaf5d72624)，需求1.10 / Java21。依据 [06I](../../03-design/06I-RPC帧与路由协议设计.md)、[07](../../03-design/07-Netty网络通信设计.md)、[共享合同08](../../02-architecture/08-跨模块关键合同与验证门槛.md)。V3 [独立实验及当前证据](../../05-testing/experiments/transport/netty-framing-and-ownership/README.md)。D2-SER-01～04 已通过局部验收；D2-SER-05 原门槛保留。
 
 ## 1. 任务依赖与推荐顺序
 
@@ -103,6 +103,29 @@ mvn -B -ntp clean verify org.apache.maven.plugins:maven-dependency-plugin:3.8.1:
 | NET03-A05 配置/残余 | 真实 socket close、已接受尚未执行任务、异常释放和迟到回调；核对实例组合容量与释放窗口、不得虚假归零 |
 | NET03-A06 回归 | G1/G3 分类矩阵、真实 NIO 及根工程构建；未证共享合同继续下节 |
 
+### 4.1 实施与验收
+
+2026-12-24。基线为 D2-NET-01/02 局部验收与负责人对 NET03 的单独授权。复核 G1 §2 的最终时钟采样和传输接管次序、G3 对写进展和实际归还的要求。继续使用 Netty 4.2.22.Final，依赖树中 core 的直接生产模块为 transport 和 buffer。本次已验证连接内的两阶段写接管。
+
+| 验收 | 前置、动作及实测结果 |
+|---|---|
+| NET03-A01 | 生产协议生成源帧，比较重叠容量正好和少 1 B、注入分配失败及 stop。精确 direct 输出在准备结束时仅余目标许可，拒绝或丢弃后归零。 |
+| NET03-A02 | loopback TCP 按序收到 16 帧，Netty 的私有 promise 无法取消；用第二次写入的估算故障停在 flush 前，两帧 48 B 仍持有。并发关闭 mailbox 后，首帧继续送达，次帧被 Netty 拒绝，容量归零。另注入 pipeline 次序变化，未移交的帧释放。 |
+| NET03-A03 | 校验写槽满、连接队列满、错误归属、重复尝试和截止拒绝。屏障覆盖最终采样完成后时钟到期并发关闭，接管先成立，随后关闭清除已接受责任。 |
+| NET03-A04 | 四个 producer 与可写恢复并发，收到 64 个唯一帧；首次唤醒与批次重唤醒拒绝均清理，后者使第 17 帧释放。普通执行器饱和且真实 TCP 对端停读时仍可关闭。 |
+| NET03-A05 | 慢写时四帧实际持有 4,704,196 B 及四个写槽，关闭清理 Netty 与队列两种责任后均归零。许可释放异常时只尝试一次，保留槽位并标为 RELEASE_UNCERTAIN。 |
+| NET03-A06 | Windows、Java 21。主工程 clean verify 与依赖树共 177 项测试通过，其中 10 项 NET03；V3 隔离回归 13 项通过。真实网络测试使用同进程 TCP，两 JVM M3、角色级总量、底层 EventLoop 所有任务来源和完整 ACC/PERF 按 §5 继续。 |
+
+从仓库根执行。socket 目录仅应用于 Maven 测试 JVM。
+
+```powershell
+$socketDir = (New-Item -ItemType Directory -Force target/net03-sockets).FullName
+mvn -B -ntp clean verify org.apache.maven.plugins:maven-dependency-plugin:3.8.1:tree "-Djdk.net.unixdomain.tmpdir=$socketDir"
+& docs/05-testing/experiments/transport/netty-framing-and-ownership/run.ps1
+```
+
+验收入口为 core 的 `TxMailboxTest`。实例停止后已接受但未执行的唤醒、真实连接退役、快速响应与终态以及完整计量继续按下节验证。
+
 ## 5. G1/G3 剩余共享合同及 D2-SER-05 准入
 
 | 门槛 | 仍需明确的证据 | 影响范围 |
@@ -117,4 +140,4 @@ G1/G3 与 NET03 可交叉验证；任何外部前置未证部分仍待证。满�
 
 ## 6. 本次研究实际状态
 
-V3 候选技术研究、协议/网络详细设计及13项隔离实验已取得局部证据，具体报告含真实 NIO、JDK Selector 环境诊断、4.2.22 依赖树、准确容量结果与未证边界。D2-NET-01/02 已通过局部生产验收，03按其前置推进，按 AGENTS.md 对每个独立任务执行相应实际测试、中文独立提交和远端 SHA 核对。正式需求、优先级及全局风险门槛维持基线。D2-NET-02 已固定生产 Netty BOM 及最小模块。
+V3 候选技术研究、协议/网络详细设计及13项隔离实验已取得局部证据，具体报告含真实 NIO、JDK Selector 环境诊断、4.2.22 依赖树、准确容量结果与未证边界。D2-NET-01～03 已通过局部生产验收，各阶段的证据分别见 §2.1、§3.1、§4.1。正式需求、优先级及全局风险门槛维持基线。D2-NET-02 已固定生产 Netty BOM 及最小模块。
