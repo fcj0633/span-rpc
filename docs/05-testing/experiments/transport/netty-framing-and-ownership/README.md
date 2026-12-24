@@ -14,6 +14,7 @@
 | src/test/java/.../FrameProbeTest.java | F1～F6，EmbeddedChannel 及真实 CodecAssembly |
 | src/test/java/.../TransferProbeTest.java | F7、G1-1～4、G3-1～2，真实 NIO loopback、direct buffer 和共享边界夹具 |
 | src/test/java/.../RoleContractProbeTest.java | NET03 后补证，复用生产生命周期、NIO、协议和写队列；角色协调和账本为实验夹具 |
+| src/test/java/.../InstanceCapacityProbeTest.java | 实际 NIO 主队列与 tail 替换为可计量的有限队列，只读观察定时堆，并核算真实恢复工作和交付责任 |
 
 ```powershell
 & docs/05-testing/experiments/transport/netty-framing-and-ownership/run.ps1
@@ -93,3 +94,39 @@ BUILD SUCCESS
 - D2-SER-05 仍阻塞。角色事件的完整布线和定时/控制/执行槽的实例组合上界是当前准入缺口。G2 业务实际进入、跨进程 M3、完整 ACC/PERF、生产默认容量和性能数据分别按各自阶段验证。
 
 使用本目录 `run.ps1` 复现，共 22 项通过（9 项新增、13 项回归）。另连续三次单独运行 `RoleContractProbeTest`，每次 9 项通过。主工程 `mvn -B -ntp clean verify` 在 Java 21 下使用同类短 socket 目录，177 项通过。物理关闭案例的首轮脚本曾卡在夹具读取同一受锁帧结果，移除该观察后通过，关闭时点通过独立的 Netty closeFuture 断言。生产源码及生产依赖无变更。
+
+## 6. 失效发布和实例容量验证原型
+
+2026-12-24，基线 [99cf820](https://github.com/fcj0633/span-rpc/commit/99cf820808a27f6fc6785fc1b0c5095b6b2cc32d)。依据 [08 §2～4](../../../../02-architecture/08-跨模块关键合同与验证门槛.md)、[07 §5～6](../../../../03-design/07-Netty网络通信设计.md)、[06G 序列化资源保护](../../../../03-design/06G-序列化资源保护与替换机制设计.md)、CON-02/04/05/08、CH-05/06、TIME-02/03、LIFE-03/04、RES-01～04 和 ACC-07/08/17～20/24 的适用判据。Windows 11、Oracle JDK 21.0.10、Maven 3.9.14、Netty 4.2.22.Final。同进程使用真实 TCP 和生产组件，角色协调、队列尺寸、槽位及锁内暂停均由隔离原型控制。
+
+### 6.1 G1 真实失效发布与终态
+
+实际 `channelInactive` 触发失效发布。在生命周期读门闩与地址槽边界内标记失效、按代际撤下当前连接，一次摘取该代际的等待表。在释放这两个边界后逐个处理摘取责任；每项终态在生命周期、调用、地址槽的同一锁序内重验截止和关闭。已交给恢复者的完整响应使用原尝试身份和原期限，领取和摘取由同一地址槽裁决。
+
+| 场景 | 实测结果 |
+|---|---|
+| 物理关闭早于最终采样后的接管 | Netty closeFuture 先完成，真实失效发布仍等待接管边界。接管结果为 ACCEPTED，对端读到 EOF；随后 channelInactive 摘取 1 个等待项，终态 DISCONNECTED、执行证据 UNKNOWN，物理归还为零。 |
+| 失效摘取与关闭、超时 | 在一项成功终态和一项未发送存量下，真实 EOF 原子摘取剩余 1 项，等待表立即为零。暂停逐项终态期间，新绑定和发送被拒，关闭线程能取得写门闩；到期后未发送存量终态为 TIMEOUT、证据 NOT_EXECUTED，既有 SUCCESS 保留。 |
+| 完整响应先取得恢复责任 | 对端返回的完整帧先匹配并领取，再发生真实 EOF。摘取等待表以后仍可按原预算恢复并提交 SUCCESS；恢复期间的截止或关闭先成立时分别为 TIMEOUT、CLOSING。失效后不能再次领取。 |
+| 同 ID 的新旧代际 | 旧连接的真实 channelInactive 只摘取旧等待表；新代际在同一地址和 ID 上仍可收发并成功结束。已退役但仍有效的旧存量可继续，旧失效后拒绝旧准备帧。 |
+
+### 6.2 G3 实际队列、恢复和关闭存量
+
+实验通过 Netty 的受保护构造入口提供实际使用的 4 项主队列和 2 项 tail 队列。定时堆只在 EventLoop、暂停闩锁或终止边界读取，以区分逻辑取消与物理移除。对外配置与生产实现不依赖这个观察入口。公开构造入口及定时任务转移路径见 [SingleThreadIoEventLoop 源码](https://netty.io/4.2/xref/io/netty/channel/SingleThreadIoEventLoop.html) 与 [AbstractScheduledEventExecutor 源码](https://netty.io/4.2/xref/io/netty/util/concurrent/AbstractScheduledEventExecutor.html)。
+
+| 资源 | 注入与实测 |
+|---|---|
+| Netty 主队列 | 暂停 EventLoop 时起点为 0。16 次 mailbox 申请合并成 1 个唤醒，另一次实际连接注册加 1 项，跨线程定时取消的移除指令再加 1 项，总计 3 项。 |
+| Netty tail | 独立注入 1 项时主队列不变；满载对照将 tail 填至 2 项，再投递被拒。 |
+| Netty 定时堆 | 实际部分帧定时 1 项、原型调用截止 1 项。跨线程将调用定时取消后，Future 已取消而堆仍有 2 项；EventLoop 执行移除后只剩 1 项。停机后主队列、tail、定时堆分别为 0，写槽及显式字节也归零。 |
+| 关闭控制 | 主队列 4 项、tail 2 项时，真实 Channel.close 的 Future 以 RejectedExecutionException 结束，连接及 8,216 B 仍实际持有。主队列只允许 3 项普通任务的对照里，同一关闭请求进入第 4 项，执行后容量归零。这个对照覆盖一个已知控制来源，完整角色仍需逐来源限定。 |
+| 工作、值、交付槽 | 原型入队前组合占用，实验上限依次为 2/3/3。实际恢复线程、队列和已交付前结果分别持有对应槽，并各自从实物或真正状态转换观察归还。满载拒绝与单独耗尽值槽、交付槽均不留部分占用。 |
+| 关闭期间的物理残余 | 停止新接纳、关闭端点并移除未启动工作后，统计为工作/值/交付 1/2/2，运行中工作仍有 33 B 帧。已恢复结果仍可从独立交付位置取出；该结果交付后为 1/1/1，真实工作退出后槽与字节均归零，原关闭快照保留。 |
+
+### 6.3 准入结论
+
+原型支持继续采用连接失效边界内整表摘取、边界外裁决每项终态，以及恢复责任在断连前明确交接的方式。生产角色仍需把等待字节、已领取但未恢复的调用、恢复错误及截止任务纳入同一存量；实验直接在 EventLoop 上逐项处理摘取结果，尚未验证生产容量下的必要控制分批进展及实际中断交付。
+
+G3 已取得若干可复现的增量和残余。本轮未覆盖所有建连超时、服务端 accept 与 worker 注册组合、Netty 内部通知/重排、所有定时取消来源以及真实配置下的最大量。单例 String 恢复只证明工作、值、交付责任的实际迁移，生产实例的 `S_library`、`R_values`、目录保有上限及关闭残余仍需联合取证。当前 D2-SER-05 保持阻塞，下一轮应将已证队列来源与未证来源汇成角色容量表，在同一次饱和和故障注入中核对保留控制额度、已领取恢复责任和关闭进展。G2、双进程 M3、完整 ACC/PERF 保持原阶段安排。
+
+按 §1 复现，共 28 项隔离测试通过。单独复验两个角色和容量类，连续三次各 15 项通过。主工程 Java 21 `mvn -B -ntp clean verify` 使用工作区短 socket 目录，177 项通过。首次编译将可能抛出 CodecFailure 的任务修正为 Callable；首轮运行中注册 Promise 使用 ImmediateEventExecutor，直接等待触发 Netty 检查，改为有界观察完成状态后复验通过。生产源码及生产依赖无变更。

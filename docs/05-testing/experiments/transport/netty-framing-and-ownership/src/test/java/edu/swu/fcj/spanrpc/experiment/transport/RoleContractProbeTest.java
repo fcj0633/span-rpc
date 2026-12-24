@@ -8,6 +8,8 @@ import edu.swu.fcj.spanrpc.model.*;
 import edu.swu.fcj.spanrpc.protocol.*;
 import edu.swu.fcj.spanrpc.time.*;
 import edu.swu.fcj.spanrpc.transport.*;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.SingleThreadIoEventLoop;
 import io.netty.channel.socket.nio.NioSocketChannel;
 import org.junit.jupiter.api.Test;
@@ -127,6 +129,7 @@ public class RoleContractProbeTest {
         var role = new Role(new Clock());
         try (var network = new Network(new Ledger(32_768)); var old = network.connect(); var replacement = network.connect()) {
             var former = role.publish(old);
+            var invalidated = role.observeInactive(former, () -> {});
             var oldCall = role.register(former, 1);
             var doomed = role.register(former, 2);
             role.retire(former);
@@ -146,14 +149,11 @@ public class RoleContractProbeTest {
                 assertEquals(Result.SUCCESS, role.finish(oldCall, Result.SUCCESS, former, 1).result());
             }
             old.socket.close();
-            assertTrue(old.channel.closeFuture().await(5, TimeUnit.SECONDS));
+            assertEquals(1, invalidated.get(5, TimeUnit.SECONDS));
             try (var frame = old.mailbox.prepare(network.request(2), RUNNING)) {
                 assertEquals(TxMailbox.Admission.CLOSED, role.submit(doomed, frame));
-                role.invalidate(former);
-                assertEquals(TxMailbox.Admission.CLOSED, role.submit(doomed, frame));
             }
-            assertEquals(new Outcome(Result.DISCONNECTED, ExecutionEvidence.NOT_EXECUTED),
-                    role.finish(doomed, Result.DISCONNECTED, null, 0));
+            assertEquals(new Outcome(Result.DISCONNECTED, ExecutionEvidence.NOT_EXECUTED), doomed.outcome);
             assertSame(current, role.current);
             assertTrue(replacement.channel.isActive());
             replacement.send(network.replyBytes(1));
@@ -172,6 +172,7 @@ public class RoleContractProbeTest {
         var role = new Role(clock);
         try (var network = new Network(new Ledger(32_768)); var peer = network.connect()) {
             var generation = role.publish(peer);
+            var invalidated = role.observeInactive(generation, () -> {});
             var call = role.register(generation, 1);
             var sampled = new CountDownLatch(1);
             var resume = new CountDownLatch(1);
@@ -185,9 +186,8 @@ public class RoleContractProbeTest {
                 assertFalse(peer.channel.isActive());
                 resume.countDown();
                 assertEquals(TxMailbox.Admission.ACCEPTED, send.get(5, TimeUnit.SECONDS));
-                role.invalidate(generation);
-                assertEquals(new Outcome(Result.DISCONNECTED, ExecutionEvidence.UNKNOWN),
-                        role.finish(call, Result.DISCONNECTED, null, 0));
+                assertEquals(1, invalidated.get(5, TimeUnit.SECONDS));
+                assertEquals(new Outcome(Result.DISCONNECTED, ExecutionEvidence.UNKNOWN), call.outcome);
                 assertEquals(-1, peer.socket.getInputStream().read());
                 until(() -> frame.outcome().isPresent() && network.ledger.held() == 0);
                 assertEquals(PreparedWrite.Outcome.CLOSED, frame.outcome().orElseThrow());
@@ -196,6 +196,72 @@ public class RoleContractProbeTest {
                 resume.countDown();
                 executor.shutdownNow();
                 assertTrue(executor.awaitTermination(5, TimeUnit.SECONDS));
+            }
+        }
+    }
+
+    @Test void nettyInactiveDetachesWaitersBeforeTerminalAndDoesNotHoldTheRoleGate() throws Exception {
+        var clock = new Clock();
+        var role = new Role(clock);
+        try (var network = new Network(new Ledger(32_768)); var peer = network.connect()) {
+            var generation = role.publish(peer);
+            var call = role.register(generation, 1);
+            var completed = role.register(generation, 2);
+            var detached = new CountDownLatch(1);
+            var resume = new CountDownLatch(1);
+            var invalidated = role.observeInactive(generation, () -> { detached.countDown(); await(resume); });
+            try (var frame = peer.mailbox.prepare(network.request(1), RUNNING)) {
+                sendRequest(role, completed, peer, network);
+                peer.send(network.replyBytes(2));
+                try (var reply = network.receive().frame()) {
+                    assertTrue(role.matches(completed, generation, reply));
+                    network.recover(reply);
+                    assertEquals(Result.SUCCESS, role.finish(completed, Result.SUCCESS, generation, 2).result());
+                }
+                peer.socket.close();
+                await(detached);
+                assertFalse(invalidated.isDone());
+                assertEquals(0, generation.pending.size());
+                assertNull(role.current);
+                assertNull(role.register(generation, 3));
+                assertEquals(TxMailbox.Admission.CLOSED, role.submit(call, frame));
+                assertNull(call.outcome);
+                role.beginClose();
+                clock.now.set(1_000_000);
+                resume.countDown();
+                assertEquals(1, invalidated.get(5, TimeUnit.SECONDS));
+                assertEquals(new Outcome(Result.TIMEOUT, ExecutionEvidence.NOT_EXECUTED), call.outcome);
+                assertEquals(Result.SUCCESS, completed.outcome.result());
+            } finally { resume.countDown(); }
+        }
+    }
+
+    @Test void responseClaimedBeforeNettyInactiveCanRecoverUnderTheOriginalDeadline() throws Exception {
+        for (var ending : List.of(Result.SUCCESS, Result.TIMEOUT, Result.CLOSING)) {
+            var clock = new Clock();
+            var role = new Role(clock);
+            try (var network = new Network(new Ledger(32_768)); var peer = network.connect()) {
+                var generation = role.publish(peer);
+                var invalidated = role.observeInactive(generation, () -> {});
+                var call = role.register(generation, 1);
+                sendRequest(role, call, peer, network);
+                peer.send(network.replyBytes(1));
+                var received = network.receive();
+                try (var frame = received.frame()) {
+                    assertSame(peer.channel, received.channel());
+                    assertTrue(role.claimResponse(call, generation, frame));
+                    peer.socket.close();
+                    assertEquals(1, invalidated.get(5, TimeUnit.SECONDS));
+                    assertEquals(0, generation.pending.size());
+                    assertNull(call.outcome);
+                    assertFalse(role.claimResponse(call, generation, frame));
+                    if (ending == Result.TIMEOUT) clock.now.set(1_000_000);
+                    if (ending == Result.CLOSING) role.beginClose();
+                    network.recover(frame);
+                    var result = role.finish(call, Result.SUCCESS, generation, frame.header().requestId());
+                    assertEquals(ending, result.result());
+                    assertSame(result, role.finish(call, Result.DISCONNECTED, null, 0));
+                }
             }
         }
     }
@@ -377,7 +443,7 @@ public class RoleContractProbeTest {
 
     private static final class Generation {
         final Peer peer;
-        final Map<Long, Attempt> pending = new HashMap<>();
+        Map<Long, Attempt> pending = new HashMap<>();
         long lastId;
         boolean retired;
         boolean invalid;
@@ -390,6 +456,7 @@ public class RoleContractProbeTest {
         final long id;
         final Deadline deadline;
         boolean committed;
+        boolean responseClaimed;
         Outcome outcome;
 
         Attempt(Generation generation, long id, Deadline deadline) {
@@ -439,14 +506,37 @@ public class RoleContractProbeTest {
             synchronized (slot) { generation.retired = true; }
         }
 
-        void invalidate(Generation generation) {
-            List<Attempt> failed;
-            synchronized (slot) {
-                generation.invalid = true;
-                if (current == generation) current = null;
-                failed = List.copyOf(generation.pending.values());
-            }
-            for (var call : failed) finish(call, Result.DISCONNECTED, null, 0);
+        CompletableFuture<Integer> observeInactive(Generation generation, Runnable afterDetach) throws Exception {
+            var invalidated = new CompletableFuture<Integer>();
+            var channel = generation.peer.channel;
+            channel.eventLoop().submit(() -> channel.pipeline().addLast(new ChannelInboundHandlerAdapter() {
+                @Override public void channelInactive(ChannelHandlerContext context) {
+                    try {
+                        Map<Long, Attempt> detached = detach(generation);
+                        afterDetach.run();
+                        for (var call : detached.values()) finish(call, Result.DISCONNECTED, null, 0);
+                        invalidated.complete(detached.size());
+                    } catch (RuntimeException | AssertionError failure) {
+                        invalidated.completeExceptionally(failure);
+                    } finally { context.fireChannelInactive(); }
+                }
+            })).get(5, TimeUnit.SECONDS);
+            return invalidated;
+        }
+
+        private Map<Long, Attempt> detach(Generation generation) {
+            var read = gate.readLock();
+            read.lock();
+            try {
+                synchronized (slot) {
+                    if (generation.invalid) return Map.of();
+                    generation.invalid = true;
+                    if (current == generation) current = null;
+                    var detached = generation.pending;
+                    generation.pending = Map.of();
+                    return detached;
+                }
+            } finally { read.unlock(); }
         }
 
         CloseRequest beginClose() {
@@ -478,11 +568,31 @@ public class RoleContractProbeTest {
         boolean matches(Attempt call, Generation origin, FrameLease response) {
             synchronized (call) {
                 synchronized (slot) {
-                    return call.outcome == null && call.committed && origin == call.generation && !origin.invalid
-                            && origin.pending.get(response.header().requestId()) == call
-                            && response.header().encoding() == WireProtocol.JSON;
+                    return matchesLocked(call, origin, response);
                 }
             }
+        }
+
+        private boolean matchesLocked(Attempt call, Generation origin, FrameLease response) {
+            return call.outcome == null && call.committed && origin == call.generation && !origin.invalid
+                    && origin.pending.get(response.header().requestId()) == call
+                    && response.header().kind() == WireProtocol.RESPONSE
+                    && response.header().encoding() == WireProtocol.JSON;
+        }
+
+        boolean claimResponse(Attempt call, Generation origin, FrameLease response) {
+            var read = gate.readLock();
+            read.lock();
+            try {
+                synchronized (call) {
+                    synchronized (slot) {
+                        if (call.responseClaimed || lifecycle.state() != LifecycleState.RUNNING
+                                || call.deadline.expired() || !matchesLocked(call, origin, response)) return false;
+                        call.responseClaimed = true;
+                        return true;
+                    }
+                }
+            } finally { read.unlock(); }
         }
 
         Outcome finish(Attempt call, Result observed, Generation origin, long id) {
@@ -493,13 +603,15 @@ public class RoleContractProbeTest {
                     synchronized (slot) {
                         if (call.outcome != null) return call.outcome;
                         if (observed == Result.SUCCESS && (!call.committed || origin != call.generation
-                                || id != call.id || origin.invalid)) return null;
-                        Result terminal = call.deadline.expired() ? Result.TIMEOUT
-                                : lifecycle.state() != LifecycleState.RUNNING ? Result.CLOSING : observed;
+                                || id != call.id || (origin.invalid && !call.responseClaimed))) return null;
+                        boolean expired = call.deadline.expired();
+                        boolean closing = lifecycle.state() != LifecycleState.RUNNING;
+                        if (observed == Result.DISCONNECTED && call.responseClaimed && !expired && !closing) return null;
+                        Result terminal = expired ? Result.TIMEOUT : closing ? Result.CLOSING : observed;
                         var evidence = terminal == Result.SUCCESS ? ExecutionEvidence.ENTERED
                                 : call.committed ? ExecutionEvidence.UNKNOWN : ExecutionEvidence.NOT_EXECUTED;
                         call.outcome = new Outcome(terminal, evidence);
-                        call.generation.pending.remove(call.id, call);
+                        if (!call.generation.invalid) call.generation.pending.remove(call.id, call);
                         return call.outcome;
                     }
                 }
