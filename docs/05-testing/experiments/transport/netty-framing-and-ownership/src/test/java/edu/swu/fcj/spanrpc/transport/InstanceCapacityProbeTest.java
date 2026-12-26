@@ -425,6 +425,9 @@ public class InstanceCapacityProbeTest {
             var notified = new CountDownLatch(1);
             var detached = new CountDownLatch(2);
             var outcomes = new AtomicInteger();
+            var rejected = new AtomicInteger();
+            var sustainedRejection = new CountDownLatch(3);
+            var controller = Executors.newSingleThreadExecutor();
             var sockets = new java.util.ArrayList<Socket>();
             try {
                 var listener = endpoint.listen(new InetSocketAddress("127.0.0.1", 0));
@@ -468,10 +471,31 @@ public class InstanceCapacityProbeTest {
                 if (pending < 4) promise.setSuccess();
                 assertEquals(Math.min(4, pending + 1), loop.main.size());
                 Runnable batch = () -> live.forEach(NioSocketChannel::close);
+                Future<Integer> resumedBatch = null;
                 if (pending == 2) {
                     loop.execute(batch);
                 } else {
-                    assertThrows(RejectedExecutionException.class, () -> loop.execute(batch));
+                    resumedBatch = controller.submit(() -> {
+                        var limit = Deadline.afterMillis(NanoClock.SYSTEM, 5000);
+                        while (!limit.expired()) {
+                            try {
+                                var dispatched = loop.submit(() -> {
+                                    int before = loop.main.size();
+                                    if (before + live.size() > 4) return 0;
+                                    batch.run();
+                                    return loop.main.size() - before;
+                                });
+                                int derived = dispatched.get(5, TimeUnit.SECONDS);
+                                if (derived > 0) return derived;
+                            } catch (RejectedExecutionException full) {
+                                rejected.incrementAndGet();
+                                sustainedRejection.countDown();
+                            }
+                            Thread.sleep(1);
+                        }
+                        throw new AssertionError("Closing batch remains owned after retry deadline");
+                    });
+                    await(sustainedRejection);
                 }
                 assertEquals(4, loop.main.size());
                 resume.countDown();
@@ -480,7 +504,7 @@ public class InstanceCapacityProbeTest {
                     promise.setSuccess();
                 }
                 await(notified);
-                if (pending > 2) loop.execute(batch);
+                if (resumedBatch != null) assertEquals(2, resumedBatch.get(5, TimeUnit.SECONDS));
                 await(detached);
                 assertEquals(128, outcomes.get());
                 until(() -> ledger.held() == pending * NioEndpoint.CONNECTION_BYTES);
@@ -504,11 +528,13 @@ public class InstanceCapacityProbeTest {
                     int expected = remaining * NioEndpoint.CONNECTION_BYTES;
                     until(() -> ledger.held() == expected);
                 }
-                System.out.printf("G3 concentrated registrations=%d, immediate batch=%s, invalidated=%d, deferred=%d, held=%d%n",
-                        pending, pending == 2, outcomes.get(), pending, ledger.held());
+                System.out.printf("G3 concentrated registrations=%d, independent retries=%d, invalidated=%d, deferred=%d, held=%d%n",
+                        pending, rejected.get(), outcomes.get(), pending, ledger.held());
             } finally {
                 resume.countDown();
                 endpoint.close();
+                controller.shutdownNow();
+                assertTrue(controller.awaitTermination(5, TimeUnit.SECONDS));
                 for (var socket : sockets) socket.close();
                 assertTrue(endpoint.terminationFuture().await(5, TimeUnit.SECONDS));
                 assertEquals(new Counts(0, 0, 0), Counts.read(loop));

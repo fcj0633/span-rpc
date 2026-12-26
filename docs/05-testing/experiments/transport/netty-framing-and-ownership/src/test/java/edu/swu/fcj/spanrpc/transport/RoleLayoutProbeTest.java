@@ -1,14 +1,17 @@
 package edu.swu.fcj.spanrpc.transport;
 
 import edu.swu.fcj.spanrpc.codec.CodecAssembly;
+import edu.swu.fcj.spanrpc.codec.ByteCapacity;
 import edu.swu.fcj.spanrpc.codec.StructureLimits;
 import edu.swu.fcj.spanrpc.config.SerializationConfig;
 import edu.swu.fcj.spanrpc.config.TransportConfig;
 import edu.swu.fcj.spanrpc.protocol.ProtocolAssembly;
+import edu.swu.fcj.spanrpc.protocol.OutboundFrame;
 import edu.swu.fcj.spanrpc.protocol.FrameHeader;
 import edu.swu.fcj.spanrpc.protocol.WireProtocol;
 import edu.swu.fcj.spanrpc.model.MethodCatalog;
 import edu.swu.fcj.spanrpc.model.MethodSignature;
+import edu.swu.fcj.spanrpc.server.ServiceDefinition;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -57,6 +60,10 @@ public class RoleLayoutProbeTest {
 
     public interface SmallApi { Small get(); }
     public interface WideApi { Wide get(); }
+    public interface ExchangeApi { Wide echo(Wide request); }
+    public static final class ExchangeService implements ExchangeApi {
+        @Override public Wide echo(Wide request) { return request; }
+    }
 
     public static class Small {
         private String name;
@@ -114,6 +121,61 @@ public class RoleLayoutProbeTest {
                         valueSlots, reference, subtotal, retained.size(), totalSample, maxPreparation, sampleBudget);
             }
             java.lang.ref.Reference.reachabilityFence(retained);
+        }
+        measureRolePair(config, allocation);
+    }
+
+    private static void measureRolePair(SerializationConfig config,
+                                        com.sun.management.ThreadMXBean allocation) throws Exception {
+        var transport = new TransportConfig(1624, 5000);
+        try (var clientCodec = CodecAssembly.openDefault(config);
+             var providerCodec = CodecAssembly.openDefault(config)) {
+            var client = new ProtocolAssembly(transport, clientCodec);
+            var provider = new ProtocolAssembly(transport, providerCodec);
+            var clientOld = client.prepare(MethodCatalog.inspect(ExchangeApi.class));
+            var target = new ExchangeService();
+            var providerDefinitionOld = ServiceDefinition.prepare(ExchangeApi.class, target);
+            var providerOld = provider.prepare(providerDefinitionOld.catalog());
+            long start = allocation.getCurrentThreadAllocatedBytes();
+            var clientCatalog = MethodCatalog.inspect(ExchangeApi.class);
+            var clientNext = client.prepare(clientCatalog);
+            long clientAllocated = allocation.getCurrentThreadAllocatedBytes() - start;
+            start = allocation.getCurrentThreadAllocatedBytes();
+            var providerDefinitionNext = ServiceDefinition.prepare(ExchangeApi.class, target);
+            var providerNext = provider.prepare(providerDefinitionNext.catalog());
+            long providerAllocated = allocation.getCurrentThreadAllocatedBytes() - start;
+            var method = clientCatalog.find(new MethodSignature("echo", List.of(Wide.class.getName()))).orElseThrow();
+            var dto = new Wide();
+            dto.setName("x".repeat(64));
+            var held = new java.util.concurrent.atomic.AtomicInteger();
+            ByteCapacity capacity = size -> {
+                held.addAndGet(size);
+                return () -> held.addAndGet(-size);
+            };
+            byte[] request = frameBytes(client.writeArguments(clientNext, method, 1, new Object[]{dto}, capacity, () -> false));
+            var decoded = provider.readArguments(providerNext, request, 0, request.length, () -> false);
+            var argument = (Wide) decoded.arguments()[0];
+            assertEquals(dto.getName(), argument.getName());
+            byte[] reply = frameBytes(provider.writeValue(providerNext, decoded.method(), 1, argument, capacity, () -> false));
+            var result = (Wide) client.readValue(clientNext, method, reply, 0, reply.length, () -> false);
+            assertEquals(argument.getName(), result.getName());
+            assertEquals(0, held.get());
+            assertEquals(sizes.getObjectSize(argument), sizes.getObjectSize(result));
+            System.out.printf("G3 role pair request=%d response=%d clientShallow=%d providerShallow=%d clientPrep=%d providerPrep=%d generations=2 each%n",
+                    request.length, reply.length, sizes.getObjectSize(result), sizes.getObjectSize(argument),
+                    clientAllocated, providerAllocated);
+            java.lang.ref.Reference.reachabilityFence(clientOld);
+            java.lang.ref.Reference.reachabilityFence(providerOld);
+            java.lang.ref.Reference.reachabilityFence(providerDefinitionOld);
+            java.lang.ref.Reference.reachabilityFence(providerDefinitionNext);
+        }
+    }
+
+    private static byte[] frameBytes(OutboundFrame frame) throws Exception {
+        try (frame) {
+            var buffer = java.nio.ByteBuffer.allocate(frame.header().frameLength());
+            frame.writeTo(buffer);
+            return buffer.array();
         }
     }
 }

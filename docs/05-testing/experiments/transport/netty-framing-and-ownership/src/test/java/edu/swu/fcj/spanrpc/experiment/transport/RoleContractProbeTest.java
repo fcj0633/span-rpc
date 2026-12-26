@@ -41,6 +41,69 @@ public class RoleContractProbeTest {
 
     public interface Api { void ping(); String echo(); }
 
+    @Test void interruptedWaitAfterHandoffKeepsThePhysicalWriteAndOneTerminal() throws Exception {
+        var role = new Role(new Clock());
+        try (var network = new Network(new Ledger(32_768)); var peer = network.connect()) {
+            var call = role.register(role.publish(peer), 1);
+            var waiting = new CountDownLatch(1);
+            var waitResult = new CompletableFuture<Outcome>();
+            try (var frame = peer.mailbox.prepare(network.request(1), RUNNING)) {
+                assertEquals(TxMailbox.Admission.ACCEPTED, role.submit(call, frame));
+                var waiter = Thread.ofPlatform().start(() -> {
+                    try {
+                        waiting.countDown();
+                        new CompletableFuture<>().get();
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        waitResult.complete(role.finish(call, Result.INTERRUPTED, null, 0));
+                    } catch (ExecutionException failure) {
+                        waitResult.completeExceptionally(failure);
+                    }
+                });
+                try {
+                    await(waiting);
+                    waiter.interrupt();
+                    var terminal = waitResult.get(5, TimeUnit.SECONDS);
+                    assertEquals(new Outcome(Result.INTERRUPTED, ExecutionEvidence.UNKNOWN), terminal);
+                    assertEquals(READ_ENVELOPE + frame.header().frameLength(), network.ledger.held());
+                    peer.mailbox.requestDrain();
+                    assertEquals(1, peer.readRequest(frame.header().frameLength()));
+                    until(() -> frame.outcome().isPresent());
+                    until(() -> network.ledger.held() == READ_ENVELOPE);
+                    assertSame(terminal, role.finish(call, Result.SUCCESS, call.generation, 1));
+                } finally {
+                    waiter.interrupt();
+                    assertTrue(waiter.join(java.time.Duration.ofSeconds(5)));
+                }
+            }
+        }
+    }
+
+    @Test void fullRealMailboxRejectsSecondHandoffWithoutPublishingItsFrame() throws Exception {
+        var role = new Role(new Clock());
+        try (var network = new Network(new Ledger(32_768)); var peer = network.connect(1)) {
+            var generation = role.publish(peer);
+            var first = role.register(generation, 1);
+            var second = role.register(generation, 2);
+            try (var queued = peer.mailbox.prepare(network.request(1), RUNNING);
+                 var rejected = peer.mailbox.prepare(network.request(2), RUNNING)) {
+                assertEquals(TxMailbox.Admission.ACCEPTED, role.submit(first, queued));
+                assertEquals(TxMailbox.Admission.FULL, role.submit(second, rejected));
+                assertFalse(second.committed);
+                var terminal = role.finish(second, Result.INTERRUPTED, null, 0);
+                assertEquals(new Outcome(Result.INTERRUPTED, ExecutionEvidence.NOT_EXECUTED), terminal);
+                assertEquals(2, network.writes.outstanding());
+                rejected.close();
+                assertEquals(1, network.writes.outstanding());
+                peer.mailbox.requestDrain();
+                assertEquals(1, peer.readRequest(queued.header().frameLength()));
+                until(() -> network.ledger.held() == READ_ENVELOPE);
+                assertSame(terminal, role.finish(second, Result.SUCCESS, generation, 2));
+                assertEquals(0, network.writes.outstanding());
+            }
+        }
+    }
+
     @Test void finalSampleThroughRealHandoffAndClosingHaveOneOrder() throws Exception {
         var clock = new Clock();
         var role = new Role(clock);
@@ -645,13 +708,17 @@ public class RoleContractProbeTest {
         }
 
         Peer connect() throws Exception {
+            return connect(2);
+        }
+
+        Peer connect(int mailboxSlots) throws Exception {
             var connection = endpoint.connect((InetSocketAddress) listener.getLocalSocketAddress(), 2000);
             assertTrue(connection.await(5, TimeUnit.SECONDS));
             assertTrue(connection.isSuccess());
             var channel = (NioSocketChannel) connection.channel();
             var socket = listener.accept();
             socket.setSoTimeout(5000);
-            var mailbox = channel.eventLoop().submit(() -> TxMailbox.attach(channel, 2, writes)).get(5, TimeUnit.SECONDS);
+            var mailbox = channel.eventLoop().submit(() -> TxMailbox.attach(channel, mailboxSlots, writes)).get(5, TimeUnit.SECONDS);
             return new Peer(socket, channel, mailbox);
         }
 
