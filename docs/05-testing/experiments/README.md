@@ -16,7 +16,7 @@
 | 配置 | [配置作用域、快照与资源限额](configuration/scope-snapshots-and-limits/README.md) | D1-04 C1～C4 | 模式与覆盖、不可变快照、地址、实际 codec 限额及组合算术 | 局部探针复验通过，D1-04 生产模型局部验收通过 |
 | 调用 | [错误模型、受控错误体及执行证据](invocation/error-model-and-execution-evidence/README.md) | D1-03 E1～E3 | 错误体、反射异常来源、中断、执行证据与累计摘要 | 局部探针通过，候选待确认 |
 | 序列化 | [共同合同复核边界](serialization/contract-review-boundaries/README.md) | V2-05（Q1～Q7） | ClassLoader、注解依赖、相等、资源类型、预读/诊断与目录泛型膨胀 | 专项研究完成，Q7 目录前置补强已通过局部复验 |
-| 网络传输 | [Netty组帧、发送接管及资源归属](transport/netty-framing-and-ownership/README.md) | V3/G1/G3 | 固定帧/路由、TCP组帧、ByteBuf、真实发送与释放 | 29 项通过，含角色容量表与联合饱和故障实验；共享合同仍按门槛验证 |
+| 网络传输 | [Netty组帧、发送接管及资源归属](transport/netty-framing-and-ownership/README.md) | V3/G1/G3 | 固定帧/路由、TCP组帧、ByteBuf、真实发送与释放 | 33 项通过，含每 EventLoop 控制额度及边界输入；共享合同仍按门槛验证 |
 
 ## 推荐阅读顺序
 

@@ -3,6 +3,7 @@ package edu.swu.fcj.spanrpc.transport;
 import edu.swu.fcj.spanrpc.codec.ByteCapacity;
 import edu.swu.fcj.spanrpc.codec.CodecAssembly;
 import edu.swu.fcj.spanrpc.codec.CodecFailure;
+import edu.swu.fcj.spanrpc.codec.StructureLimits;
 import edu.swu.fcj.spanrpc.config.SerializationConfig;
 import edu.swu.fcj.spanrpc.config.TransportConfig;
 import edu.swu.fcj.spanrpc.config.LifecycleConfig;
@@ -13,6 +14,7 @@ import edu.swu.fcj.spanrpc.model.MethodCatalog;
 import edu.swu.fcj.spanrpc.model.MethodSignature;
 import edu.swu.fcj.spanrpc.model.ServiceMethod;
 import edu.swu.fcj.spanrpc.protocol.OutboundFrame;
+import edu.swu.fcj.spanrpc.protocol.FrameHeader;
 import edu.swu.fcj.spanrpc.protocol.ProtocolAssembly;
 import edu.swu.fcj.spanrpc.protocol.WireProtocol;
 import edu.swu.fcj.spanrpc.time.Deadline;
@@ -29,19 +31,24 @@ import io.netty.util.concurrent.RejectedExecutionHandlers;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
+import java.lang.management.ManagementFactory;
 import java.lang.reflect.Field;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 import java.util.Queue;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -56,6 +63,14 @@ public class InstanceCapacityProbeTest {
     public interface DtoApi {
         ProbeValue result();
         void done();
+    }
+
+    public interface BoundaryApi {
+        List<String> values();
+    }
+
+    public interface NestedBoundaryApi {
+        List<List<String>> nested();
     }
 
     public static final class ProbeValue {
@@ -390,6 +405,274 @@ public class InstanceCapacityProbeTest {
                 assertTrue(workers.awaitTermination(5, TimeUnit.SECONDS));
             }
         }
+    }
+
+    @Test void fullOrdinaryQueueStillAllowsServerRegistrationAndCoalescedControls() throws Exception {
+        runControlCompetition(false, false);
+    }
+
+    @Test void workerShutdownCanCancelAnAlreadyDueTimerWhileOtherControlsSucceed() throws Exception {
+        runControlCompetition(true, false);
+    }
+
+    @Test void shutdownControlCanSettleTheDeadlineWithoutRelyingOnTheTimerCallback() throws Exception {
+        runControlCompetition(true, true);
+    }
+
+    private void runControlCompetition(boolean shutdownBeforeDrain, boolean adjudicateFromControl) throws Exception {
+        var ledger = new Ledger();
+        var accepted = new ArrayBlockingQueue<NioSocketChannel>(3);
+        var boss = new ObservedGroup();
+        var workers = new ObservedGroup();
+        var loop = (ObservedLoop) workers.next();
+        var paused = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        var timeout = new CountDownLatch(1);
+        var timeoutOutcome = new AtomicReference<RpcErrorCode>();
+        var roleTime = new AtomicLong();
+        var callDeadline = Deadline.fromStart(roleTime::get, 0, 1);
+        Runnable settleDeadline = () -> {
+            if (callDeadline.expired() && timeoutOutcome.compareAndSet(null, RpcErrorCode.TIMEOUT)) timeout.countDown();
+        };
+        var closed = new CountDownLatch(2);
+        var alreadyCompleted = new AtomicReference<>("accepted result");
+        var handedOff = new ArrayBlockingQueue<String>(1);
+        var ordinary = new Semaphore(2);
+        var closeSuccess = new AtomicInteger();
+        var endpoint = new NioEndpoint(CONFIG, 3, 2, ledger, (channel, frame) -> {
+            frame.close();
+            assertTrue(accepted.offer((NioSocketChannel) channel));
+            return true;
+        }, boss, workers);
+        try (endpoint) {
+            var listener = endpoint.listen(new InetSocketAddress("127.0.0.1", 0));
+            until(listener::isDone);
+            assertTrue(listener.isSuccess());
+            var address = (InetSocketAddress) listener.channel().localAddress();
+            try (var firstPeer = new Socket(); var secondPeer = new Socket(); var latePeer = new Socket()) {
+                byte[] probe = packet(1, "null");
+                firstPeer.connect(address, 2000);
+                secondPeer.connect(address, 2000);
+                firstPeer.getOutputStream().write(probe);
+                secondPeer.getOutputStream().write(probe);
+                var first = accepted.poll(5, TimeUnit.SECONDS);
+                var second = accepted.poll(5, TimeUnit.SECONDS);
+                assertNotNull(first);
+                assertNotNull(second);
+                assertSame(loop, first.eventLoop());
+                assertSame(loop, second.eventLoop());
+                loop.execute(() -> {
+                    loop.schedule(settleDeadline, 0, TimeUnit.NANOSECONDS);
+                    paused.countDown();
+                    await(resume);
+                });
+                try {
+                    await(paused);
+                    roleTime.set(1_000_000);
+                    assertEquals(new Counts(0, 0, 1), Counts.read(loop));
+                    assertTrue(submitOrdinary(loop, ordinary));
+                    assertTrue(submitOrdinary(loop, ordinary));
+                    assertFalse(submitOrdinary(loop, ordinary));
+                    latePeer.connect(address, 2000);
+                    until(() -> ledger.held() == 3 * NioEndpoint.CONNECTION_BYTES && loop.main.size() == 3);
+                    assertEquals(new Counts(3, 0, 1), Counts.read(loop));
+                    // 已有关闭和交付责任驻留在对应连接/结果槽；只向 worker 发布一次控制任务。
+                    var control = loop.submit(() -> {
+                        if (adjudicateFromControl) settleDeadline.run();
+                        for (var channel : List.of(first, second)) {
+                            channel.close().addListener(done -> {
+                                if (done.isSuccess()) closeSuccess.incrementAndGet();
+                                closed.countDown();
+                            });
+                        }
+                        var result = alreadyCompleted.getAndSet(null);
+                        assertNotNull(result);
+                        assertTrue(handedOff.offer(result));
+                    });
+                    var busy = Counts.read(loop);
+                    assertEquals(new Counts(4, 0, 1), busy);
+                    var unmerged = first.close();
+                    assertTrue(unmerged.isDone());
+                    assertInstanceOf(RejectedExecutionException.class, unmerged.cause());
+                    assertFalse(control.isDone());
+                    if (shutdownBeforeDrain) {
+                        endpoint.close();
+                        assertTrue(boss.terminationFuture().await(5, TimeUnit.SECONDS));
+                        until(loop::isShuttingDown);
+                    }
+                    resume.countDown();
+                    control.get(5, TimeUnit.SECONDS);
+                    await(closed);
+                    assertEquals(2, closeSuccess.get());
+                    assertEquals("accepted result", handedOff.poll());
+                    assertNull(alreadyCompleted.get());
+                    assertNull(handedOff.poll());
+                    assertEquals(2, ordinary.availablePermits());
+                    if (shutdownBeforeDrain) {
+                        latePeer.setSoTimeout(5000);
+                        assertEquals(-1, latePeer.getInputStream().read());
+                        assertTrue(accepted.isEmpty());
+                    } else {
+                        await(timeout);
+                        latePeer.getOutputStream().write(probe);
+                        assertNotNull(accepted.poll(5, TimeUnit.SECONDS));
+                        until(() -> ledger.held() == NioEndpoint.CONNECTION_BYTES);
+                    }
+                    endpoint.close();
+                    assertTrue(endpoint.terminationFuture().await(5, TimeUnit.SECONDS));
+                    if (!shutdownBeforeDrain || adjudicateFromControl) {
+                        await(timeout);
+                        assertEquals(RpcErrorCode.TIMEOUT, timeoutOutcome.get());
+                    } else {
+                        assertNull(timeoutOutcome.get());
+                    }
+                    assertEquals(new Counts(0, 0, 0), Counts.read(loop));
+                    assertEquals(0, ledger.held());
+                    System.out.printf("G1/G3 multi-source shutdownBeforeDrain=%s, controlDeadline=%s, peak=%s, close=%d, deadline=%s, delivered=1%n",
+                            shutdownBeforeDrain, adjudicateFromControl, busy, closeSuccess.get(), timeoutOutcome.get());
+                } finally { resume.countDown(); }
+            }
+        } finally {
+            resume.countDown();
+            endpoint.close();
+            assertTrue(endpoint.terminationFuture().await(5, TimeUnit.SECONDS));
+        }
+    }
+
+    private static boolean submitOrdinary(ObservedLoop loop, Semaphore credits) {
+        if (!credits.tryAcquire()) return false;
+        try {
+            loop.execute(credits::release);
+            return true;
+        } catch (RejectedExecutionException rejected) {
+            credits.release();
+            throw rejected;
+        }
+    }
+
+    @Test void checkedBoundaryInputsBoundCombinedFrameWorkValueAndDirectoryResponsibilities() throws Exception {
+        var limits = new StructureLimits(4, 8, 12, 64, 32);
+        var transport = new TransportConfig(1624, 5000);
+        var stage = new StageSlots(2, 2, 2);
+        String body = stringList(8, 64);
+        body += " ".repeat(transport.maxFrameBytes() - HEADER - body.getBytes(StandardCharsets.UTF_8).length);
+        byte[] exact = packet(11, body);
+        assertEquals(transport.maxFrameBytes(), exact.length);
+        var ledger = new Ledger(2 * exact.length);
+        var frames = new FrameAdmission(2, ledger);
+        var smaller = new Ledger(2 * exact.length - 1);
+        var constrained = new FrameAdmission(2, smaller);
+        try (var one = loadFrame(constrained, exact); var rejected = constrained.tryOpen(one.header())) {
+            assertNull(rejected);
+            assertEquals(exact.length, smaller.held());
+        }
+        try (var retry = loadFrame(constrained, exact)) { assertEquals(exact.length, smaller.held()); }
+        assertEquals(0, smaller.held());
+        try (var codec = CodecAssembly.openDefault(new SerializationConfig(limits))) {
+            var protocol = new ProtocolAssembly(transport, codec);
+            var directories = new DirectorySlots(protocol);
+            try (var values = directories.prepare(BoundaryApi.class, "values");
+                 var nested = directories.prepare(NestedBoundaryApi.class, "nested");
+                 var workers = Executors.newFixedThreadPool(2)) {
+                assertEquals(new DirectoryCounts(2, 2, 0), directories.snapshot());
+                assertNull(directories.prepare(Api.class, "echo"));
+                try (var a = loadFrame(frames, exact); var b = loadFrame(frames, exact);
+                     var firstUse = values.borrow(); var secondUse = values.borrow()) {
+                    try (var refused = frames.tryOpen(a.header())) { assertNull(refused); }
+                    assertEquals(2 * exact.length, ledger.held());
+                    var first = assertAdmitted(stage);
+                    var second = assertAdmitted(stage);
+                    assertNull(stage.tryAdmit());
+                    var ready = new CountDownLatch(2);
+                    var decode = new CountDownLatch(1);
+                    var f1 = workers.submit(() -> { ready.countDown(); await(decode); return measure(firstUse, a); });
+                    var f2 = workers.submit(() -> { ready.countDown(); await(decode); return measure(secondUse, b); });
+                    try {
+                        await(ready);
+                        assertEquals(new Stages(2, 2, 2), stage.snapshot());
+                        decode.countDown();
+                        var firstResult = f1.get(5, TimeUnit.SECONDS);
+                        var secondResult = f2.get(5, TimeUnit.SECONDS);
+                        var x = firstResult.values();
+                        var y = secondResult.values();
+                        assertNotSame(x, y);
+                        assertEquals(Collections.nCopies(8, "中".repeat(64)), x);
+                        assertEquals(x, y);
+                        first.workDone();
+                        second.workDone();
+                        assertEquals(new Stages(0, 2, 2), stage.snapshot());
+                        assertNull(stage.tryAdmit());
+                        values.close();
+                        assertNull(values.borrow());
+                        assertEquals(new DirectoryCounts(2, 2, 2), directories.snapshot());
+                        first.dispose();
+                        second.dispose();
+                        System.out.printf("G3 boundary allocation samples per decode: %d B and %d B%n",
+                                firstResult.allocatedBytes(), secondResult.allocatedBytes());
+                    } finally { decode.countDown(); }
+                }
+                assertEquals(0, ledger.held());
+                assertEquals(new DirectoryCounts(1, 1, 0), directories.snapshot());
+                try (var retry = directories.prepare(BoundaryApi.class, "values"); var use = retry.borrow()) {
+                    assertLimit(frames, use, stringList(9, 1));
+                    assertLimit(frames, use, stringList(1, 65));
+                    try (var sized = loadFrame(frames, packet(13, body + " "))) {
+                        assertThrows(edu.swu.fcj.spanrpc.protocol.ProtocolException.class, () -> use.decode(sized));
+                    }
+                    try (var good = loadFrame(frames, exact)) { assertEquals(8, ((List<?>) use.decode(good)).size()); }
+                }
+                try (var use = nested.borrow();
+                     var legal = loadFrame(frames, packet(14, "[" + stringList(5, 1) + "," + stringList(4, 1) + "]"))) {
+                    assertEquals(2, ((List<?>) use.decode(legal)).size());
+                    assertLimit(frames, use, "[" + stringList(5, 1) + "," + stringList(5, 1) + "]");
+                }
+                assertEquals(new Stages(0, 0, 0), stage.snapshot());
+                assertEquals(0, ledger.held());
+                System.out.printf("G3 bounds: frames=%d B, work=2, recovered UTF-16 units=%d, directories=2, methods=2%n",
+                        2 * exact.length, 2 * 8 * 64);
+            }
+            assertEquals(new DirectoryCounts(0, 0, 0), directories.snapshot());
+        }
+    }
+
+    private record DecodeSample(List<?> values, long allocatedBytes) {}
+
+    private static DecodeSample measure(DirectorySlots.Use use, FrameLease frame) throws CodecFailure {
+        var bean = ManagementFactory.getThreadMXBean();
+        if (bean instanceof com.sun.management.ThreadMXBean allocation && allocation.isThreadAllocatedMemoryEnabled()) {
+            long start = allocation.getCurrentThreadAllocatedBytes();
+            var result = (List<?>) use.decode(frame);
+            return new DecodeSample(result, allocation.getCurrentThreadAllocatedBytes() - start);
+        }
+        return new DecodeSample((List<?>) use.decode(frame), -1);
+    }
+
+    private static void assertLimit(FrameAdmission frames, DirectorySlots.Use use, String json) throws Exception {
+        try (var frame = loadFrame(frames, packet(12, json))) {
+            assertEquals(CodecFailure.Reason.LIMIT, assertThrows(CodecFailure.class, () -> use.decode(frame)).reason());
+        }
+    }
+
+    private static FrameLease loadFrame(FrameAdmission frames, byte[] bytes) {
+        var header = new WireProtocol(CONFIG).readHeader(ByteBuffer.wrap(bytes));
+        var frame = frames.tryOpen(header);
+        assertNotNull(frame);
+        System.arraycopy(bytes, 0, frame.borrowBytes(), 0, bytes.length);
+        return frame;
+    }
+
+    private static String stringList(int items, int chars) {
+        String value = "\"" + "中".repeat(chars) + "\"";
+        return Collections.nCopies(items, value).stream().collect(Collectors.joining(",", "[", "]"));
+    }
+
+    private static byte[] packet(long id, String body) {
+        var bytes = body.getBytes(StandardCharsets.UTF_8);
+        var frame = ByteBuffer.allocate(HEADER + bytes.length);
+        new WireProtocol(CONFIG).writeHeader(
+                new FrameHeader(WireProtocol.RESPONSE, WireProtocol.JSON, WireProtocol.VALUE, id, 0, bytes.length), frame);
+        frame.put(bytes);
+        return frame.array();
     }
 
     @Test void valueAndDeliveryLimitsIndependentlyRejectWithoutTakingWork() {
@@ -777,10 +1060,15 @@ public class InstanceCapacityProbeTest {
     }
 
     private static final class Ledger implements ByteCapacity {
+        private final int limit;
         private int held;
 
+        Ledger() { this(32_768); }
+
+        Ledger(int limit) { this.limit = limit; }
+
         @Override public synchronized Reservation tryAcquire(int bytes) {
-            if (bytes > 32_768 - held) return null;
+            if (bytes > limit - held) return null;
             held += bytes;
             return () -> release(bytes);
         }
