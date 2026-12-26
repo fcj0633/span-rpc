@@ -20,6 +20,8 @@ import edu.swu.fcj.spanrpc.protocol.WireProtocol;
 import edu.swu.fcj.spanrpc.time.Deadline;
 import edu.swu.fcj.spanrpc.time.NanoClock;
 import io.netty.channel.IoEventLoop;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelInboundHandlerAdapter;
 import io.netty.channel.IoEventLoopGroup;
 import io.netty.channel.IoHandlerFactory;
 import io.netty.channel.MultiThreadIoEventLoopGroup;
@@ -403,6 +405,114 @@ public class InstanceCapacityProbeTest {
                 runControl.countDown();
                 workers.shutdown();
                 assertTrue(workers.awaitTermination(5, TimeUnit.SECONDS));
+            }
+        }
+    }
+
+    @Test void concentratedRegistrationsCompeteWithInvalidationAndPromiseNotifications() throws Exception {
+        for (int pending : new int[]{2, 3, 4}) {
+            var boss = new ObservedGroup();
+            var workers = new ObservedGroup();
+            var loop = (ObservedLoop) workers.next();
+            var ledger = new Ledger(6 * NioEndpoint.CONNECTION_BYTES);
+            var accepted = new ArrayBlockingQueue<NioSocketChannel>(6);
+            var endpoint = new NioEndpoint(CONFIG, 6, 6, ledger, (channel, frame) -> {
+                frame.close();
+                return accepted.offer((NioSocketChannel) channel);
+            }, boss, workers);
+            var resume = new CountDownLatch(1);
+            var paused = new CountDownLatch(1);
+            var notified = new CountDownLatch(1);
+            var detached = new CountDownLatch(2);
+            var outcomes = new AtomicInteger();
+            var sockets = new java.util.ArrayList<Socket>();
+            try {
+                var listener = endpoint.listen(new InetSocketAddress("127.0.0.1", 0));
+                until(listener::isDone);
+                assertTrue(listener.isSuccess());
+                var address = (InetSocketAddress) listener.channel().localAddress();
+                var live = new java.util.ArrayList<NioSocketChannel>();
+                for (int i = 0; i < 2; i++) {
+                    var socket = new Socket();
+                    sockets.add(socket);
+                    socket.connect(address, 2000);
+                    socket.getOutputStream().write(packet(1, "null"));
+                    var channel = accepted.poll(5, TimeUnit.SECONDS);
+                    assertNotNull(channel);
+                    assertSame(loop, channel.eventLoop());
+                    live.add(channel);
+                    var waiting = new java.util.HashMap<Integer, CompletableFuture<RpcErrorCode>>();
+                    for (int id = 1; id <= 64; id++) waiting.put(id, new CompletableFuture<>());
+                    loop.submit(() -> channel.pipeline().addLast(new ChannelInboundHandlerAdapter() {
+                        @Override public void channelInactive(ChannelHandlerContext context) {
+                            for (var call : waiting.values()) {
+                                if (call.complete(RpcErrorCode.CONNECTION)) outcomes.incrementAndGet();
+                            }
+                            waiting.clear();
+                            detached.countDown();
+                            context.fireChannelInactive();
+                        }
+                    })).get(5, TimeUnit.SECONDS);
+                }
+                var promise = live.getFirst().newPromise();
+                promise.addListener(done -> notified.countDown());
+                loop.execute(() -> { paused.countDown(); await(resume); });
+                await(paused);
+                for (int i = 0; i < pending; i++) {
+                    var socket = new Socket();
+                    sockets.add(socket);
+                    socket.connect(address, 2000);
+                }
+                until(() -> loop.main.size() == pending);
+                assertEquals((pending + 2) * NioEndpoint.CONNECTION_BYTES, ledger.held());
+                if (pending < 4) promise.setSuccess();
+                assertEquals(Math.min(4, pending + 1), loop.main.size());
+                Runnable batch = () -> live.forEach(NioSocketChannel::close);
+                if (pending == 2) {
+                    loop.execute(batch);
+                } else {
+                    assertThrows(RejectedExecutionException.class, () -> loop.execute(batch));
+                }
+                assertEquals(4, loop.main.size());
+                resume.countDown();
+                if (pending == 4) {
+                    until(() -> loop.main.isEmpty());
+                    promise.setSuccess();
+                }
+                await(notified);
+                if (pending > 2) loop.execute(batch);
+                await(detached);
+                assertEquals(128, outcomes.get());
+                until(() -> ledger.held() == pending * NioEndpoint.CONNECTION_BYTES);
+                for (int i = 2; i < sockets.size(); i++) sockets.get(i).getOutputStream().write(packet(1, "null"));
+                int remaining = pending;
+                while (remaining > 0) {
+                    int count = Math.min(2, remaining);
+                    var batchChannels = new java.util.ArrayList<NioSocketChannel>();
+                    for (int i = 0; i < count; i++) {
+                        var child = accepted.poll(5, TimeUnit.SECONDS);
+                        assertNotNull(child);
+                        batchChannels.add(child);
+                    }
+                    int deferred = loop.submit(() -> {
+                        int before = loop.main.size();
+                        batchChannels.forEach(NioSocketChannel::close);
+                        return loop.main.size() - before;
+                    }).get(5, TimeUnit.SECONDS);
+                    assertEquals(count, deferred);
+                    remaining -= count;
+                    int expected = remaining * NioEndpoint.CONNECTION_BYTES;
+                    until(() -> ledger.held() == expected);
+                }
+                System.out.printf("G3 concentrated registrations=%d, immediate batch=%s, invalidated=%d, deferred=%d, held=%d%n",
+                        pending, pending == 2, outcomes.get(), pending, ledger.held());
+            } finally {
+                resume.countDown();
+                endpoint.close();
+                for (var socket : sockets) socket.close();
+                assertTrue(endpoint.terminationFuture().await(5, TimeUnit.SECONDS));
+                assertEquals(new Counts(0, 0, 0), Counts.read(loop));
+                assertEquals(0, ledger.held());
             }
         }
     }
