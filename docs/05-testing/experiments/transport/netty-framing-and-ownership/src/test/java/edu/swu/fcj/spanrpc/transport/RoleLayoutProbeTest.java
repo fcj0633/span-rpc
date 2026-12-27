@@ -5,6 +5,11 @@ import edu.swu.fcj.spanrpc.codec.ByteCapacity;
 import edu.swu.fcj.spanrpc.codec.StructureLimits;
 import edu.swu.fcj.spanrpc.config.SerializationConfig;
 import edu.swu.fcj.spanrpc.config.TransportConfig;
+import edu.swu.fcj.spanrpc.config.ClientConfig;
+import edu.swu.fcj.spanrpc.config.ServerConfig;
+import edu.swu.fcj.spanrpc.config.IpEndpoint;
+import edu.swu.fcj.spanrpc.config.ReferenceConfig;
+import edu.swu.fcj.spanrpc.config.RegistryMode;
 import edu.swu.fcj.spanrpc.protocol.ProtocolAssembly;
 import edu.swu.fcj.spanrpc.protocol.OutboundFrame;
 import edu.swu.fcj.spanrpc.protocol.FrameHeader;
@@ -128,20 +133,24 @@ public class RoleLayoutProbeTest {
     private static void measureRolePair(SerializationConfig config,
                                         com.sun.management.ThreadMXBean allocation) throws Exception {
         var transport = new TransportConfig(1624, 5000);
-        try (var clientCodec = CodecAssembly.openDefault(config);
-             var providerCodec = CodecAssembly.openDefault(config)) {
-            var client = new ProtocolAssembly(transport, clientCodec);
-            var provider = new ProtocolAssembly(transport, providerCodec);
-            var clientOld = client.prepare(MethodCatalog.inspect(ExchangeApi.class));
+        var endpoint = IpEndpoint.ofLiteral("127.0.0.1", 8080);
+        var clientConfig = ClientConfig.create(RegistryMode.DIRECT, null, null, null, config, null, transport);
+        var providerConfig = ServerConfig.create(RegistryMode.DIRECT, null, endpoint, null, config, null, transport);
+        var reference = new ReferenceConfig(ExchangeApi.class, endpoint, null);
+        try (var clientCodec = CodecAssembly.openDefault(clientConfig.serialization());
+             var providerCodec = CodecAssembly.openDefault(providerConfig.serialization())) {
+            var client = new ProtocolAssembly(clientConfig.transport(), clientCodec);
+            var provider = new ProtocolAssembly(providerConfig.transport(), providerCodec);
+            var clientOld = client.prepare(clientConfig.prepareReference(reference).catalog());
             var target = new ExchangeService();
-            var providerDefinitionOld = ServiceDefinition.prepare(ExchangeApi.class, target);
+            var providerDefinitionOld = providerConfig.prepareExposure(ExchangeApi.class, target);
             var providerOld = provider.prepare(providerDefinitionOld.catalog());
             long start = allocation.getCurrentThreadAllocatedBytes();
-            var clientCatalog = MethodCatalog.inspect(ExchangeApi.class);
+            var clientCatalog = clientConfig.prepareReference(reference).catalog();
             var clientNext = client.prepare(clientCatalog);
             long clientAllocated = allocation.getCurrentThreadAllocatedBytes() - start;
             start = allocation.getCurrentThreadAllocatedBytes();
-            var providerDefinitionNext = ServiceDefinition.prepare(ExchangeApi.class, target);
+            var providerDefinitionNext = providerConfig.prepareExposure(ExchangeApi.class, target);
             var providerNext = provider.prepare(providerDefinitionNext.catalog());
             long providerAllocated = allocation.getCurrentThreadAllocatedBytes() - start;
             var method = clientCatalog.find(new MethodSignature("echo", List.of(Wide.class.getName()))).orElseThrow();
@@ -164,6 +173,10 @@ public class RoleLayoutProbeTest {
             verifyFrameBudget(request, "provider");
             verifyFrameBudget(reply, "client");
             verifyDirectoryBudget(client, provider, target);
+            verifyStageBudget("client", 2, 2, 2, clientConfig.transport(),
+                    () -> (Wide) client.readValue(clientNext, method, reply, 0, reply.length, () -> false));
+            verifyStageBudget("provider", 2, 3, 3, providerConfig.transport(),
+                    () -> (Wide) provider.readArguments(providerNext, request, 0, request.length, () -> false).arguments()[0]);
             System.out.printf("G3 role pair request=%d response=%d clientShallow=%d providerShallow=%d clientPrep=%d providerPrep=%d generations=2 each%n",
                     request.length, reply.length, sizes.getObjectSize(result), sizes.getObjectSize(argument),
                     clientAllocated, providerAllocated);
@@ -172,6 +185,48 @@ public class RoleLayoutProbeTest {
             java.lang.ref.Reference.reachabilityFence(providerDefinitionOld);
             java.lang.ref.Reference.reachabilityFence(providerDefinitionNext);
         }
+    }
+
+    @FunctionalInterface
+    private interface RestoreValue {
+        Wide restore() throws Exception;
+    }
+
+    private static void verifyStageBudget(String role, int work, int values, int delivery,
+                                          TransportConfig transport, RestoreValue recover) throws Exception {
+        var slots = new InstanceCapacityProbeTest.StageSlots(work, values, delivery);
+        record Ready(Wide value, InstanceCapacityProbeTest.StageSlots.Permit permit) {}
+        var completed = new java.util.concurrent.ArrayBlockingQueue<Ready>(delivery);
+        for (int count = 0; count < values; ) {
+            var active = new java.util.ArrayList<Ready>();
+            for (int j = 0; j < work && count < values; j++, count++) {
+                var permit = slots.tryAdmit();
+                assertNotNull(permit);
+                active.add(new Ready(recover.restore(), permit));
+            }
+            assertNull(slots.tryAdmit());
+            for (var result : active) {
+                result.permit().workDone();
+                assertTrue(completed.offer(result));
+            }
+        }
+        assertEquals(new InstanceCapacityProbeTest.Stages(0, values, delivery), slots.snapshot());
+        assertNull(slots.tryAdmit());
+        while (!completed.isEmpty()) {
+            var result = completed.remove();
+            assertEquals(64, result.value().getName().length());
+            result.permit().dispose();
+        }
+        var recovered = slots.tryAdmit();
+        assertNotNull(recovered);
+        recovered.workDone();
+        recovered.dispose();
+        assertEquals(new InstanceCapacityProbeTest.Stages(0, 0, 0), slots.snapshot());
+        assertEquals(1624, transport.maxFrameBytes());
+        // 06G/实验 §9 的数组、引用及 Wide 浅布局代表性分项。
+        long subtotal = 2L * transport.maxFrameBytes() + work * 393234L + values * 5408L + delivery * 4L;
+        System.out.printf("G3 configured role=%s W=%d V=%d delivery=%d generations=2 preparation=1 subtotal=%d%n",
+                role, work, values, delivery, subtotal);
     }
 
     private static void verifyFrameBudget(byte[] bytes, String role) throws Exception {
@@ -225,22 +280,38 @@ public class RoleLayoutProbeTest {
             next.close();
         }
         assertEquals(2, slots.available.availablePermits());
+        var phase = new java.util.concurrent.atomic.AtomicReference<GenerationSlots>();
+        var probe = new GenerationSlots(() -> {
+            assertEquals(1, phase.get().available.availablePermits());
+            assertNull(phase.get().prepare());
+            return prepare.get();
+        });
+        phase.set(probe);
+        try (var first = probe.prepare()) { assertNotNull(first); }
+        assertEquals(2, probe.available.availablePermits());
+        assertEquals(1, probe.preparing.availablePermits());
     }
 
     // 实验角色将准备中和实际保有的代次计入同一组固定槽。
     private static final class GenerationSlots {
         private final java.util.concurrent.Semaphore available = new java.util.concurrent.Semaphore(2);
+        private final java.util.concurrent.Semaphore preparing = new java.util.concurrent.Semaphore(1);
         private final java.util.function.Supplier<Object> prepare;
 
         GenerationSlots(java.util.function.Supplier<Object> prepare) { this.prepare = prepare; }
 
         Generation prepare() {
-            if (!available.tryAcquire()) return null;
+            if (!preparing.tryAcquire()) return null;
             try {
-                return new Generation(prepare.get());
-            } catch (RuntimeException | Error failure) {
-                available.release();
-                throw failure;
+                if (!available.tryAcquire()) return null;
+                try {
+                    return new Generation(prepare.get());
+                } catch (RuntimeException | Error failure) {
+                    available.release();
+                    throw failure;
+                }
+            } finally {
+                preparing.release();
             }
         }
 

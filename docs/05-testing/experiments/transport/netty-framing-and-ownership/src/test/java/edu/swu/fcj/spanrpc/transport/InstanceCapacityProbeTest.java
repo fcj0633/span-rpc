@@ -610,6 +610,124 @@ public class InstanceCapacityProbeTest {
         }
     }
 
+    @Test void rejectedCloseTransfersResponsibilityBeforeControllerExits() throws Exception {
+        try (var fixture = new Fixture();
+             var controller = Executors.newSingleThreadExecutor();
+             var supervisor = Executors.newSingleThreadExecutor()) {
+            var paused = new CountDownLatch(1);
+            var resume = new CountDownLatch(1);
+            var supervisorRejected = new CountDownLatch(1);
+            var handoff = new ArrayBlockingQueue<Runnable>(1);
+            Runnable close = () -> assertTrue(fixture.channel.close().isSuccess());
+            try {
+                fixture.loop.execute(() -> { paused.countDown(); await(resume); });
+                await(paused);
+                for (int i = 0; i < 4; i++) fixture.loop.execute(() -> {});
+                controller.submit(() -> {
+                    assertThrows(RejectedExecutionException.class, () -> fixture.loop.execute(close));
+                    assertTrue(handoff.offer(close));
+                }).get(5, TimeUnit.SECONDS);
+                controller.shutdown();
+                assertTrue(controller.awaitTermination(5, TimeUnit.SECONDS));
+                assertEquals(NioEndpoint.CONNECTION_BYTES, fixture.ledger.held());
+                var cleanup = supervisor.submit(() -> {
+                    var retained = handoff.remove();
+                    var guard = Deadline.afterMillis(NanoClock.SYSTEM, 5000);
+                    while (!guard.expired()) {
+                        try {
+                            fixture.loop.submit(retained).get(5, TimeUnit.SECONDS);
+                            return null;
+                        } catch (RejectedExecutionException full) {
+                            supervisorRejected.countDown();
+                        }
+                        Thread.sleep(1);
+                    }
+                    throw new AssertionError("Supervisor still owns the rejected close");
+                });
+                await(supervisorRejected);
+                assertFalse(cleanup.isDone());
+                resume.countDown();
+                cleanup.get(5, TimeUnit.SECONDS);
+                until(() -> fixture.ledger.held() == 0);
+                assertTrue(handoff.isEmpty());
+                System.out.println("G3 rejected close: transferred before controller termination; residual=0");
+            } finally { resume.countDown(); }
+        }
+    }
+
+    @Test void acceptedBatchSurvivesControllerExitWithRegistrationsNotificationAndTimerTransfer() throws Exception {
+        var boss = new ObservedGroup();
+        var workers = new ObservedGroup() {
+            @Override int mainCapacity() { return 6; }
+        };
+        var loop = (ObservedLoop) workers.next();
+        var ledger = new Ledger(4 * NioEndpoint.CONNECTION_BYTES);
+        var accepted = new ArrayBlockingQueue<NioSocketChannel>(4);
+        var endpoint = new NioEndpoint(CONFIG, 4, 4, ledger, (channel, frame) -> {
+            frame.close();
+            return accepted.offer((NioSocketChannel) channel);
+        }, boss, workers);
+        var controller = Executors.newSingleThreadExecutor();
+        var executing = new CountDownLatch(1);
+        var sourcesPublished = new CountDownLatch(1);
+        var notified = new CountDownLatch(1);
+        var due = new CountDownLatch(1);
+        try (endpoint; var a = new Socket(); var b = new Socket(); var c = new Socket(); var d = new Socket()) {
+            var listener = endpoint.listen(new InetSocketAddress("127.0.0.1", 0));
+            until(listener::isDone);
+            assertTrue(listener.isSuccess());
+            var address = (InetSocketAddress) listener.channel().localAddress();
+            byte[] frame = packet(1, "null");
+            a.connect(address, 2000);
+            b.connect(address, 2000);
+            a.getOutputStream().write(frame);
+            b.getOutputStream().write(frame);
+            var first = accepted.poll(5, TimeUnit.SECONDS);
+            var second = accepted.poll(5, TimeUnit.SECONDS);
+            assertNotNull(first);
+            assertNotNull(second);
+            var promise = first.newPromise();
+            promise.addListener(done -> notified.countDown());
+            var batch = controller.submit(() -> loop.submit(() -> {
+                loop.schedule(due::countDown, 0, TimeUnit.NANOSECONDS);
+                executing.countDown();
+                await(sourcesPublished);
+                assertEquals(new Counts(3, 0, 1), Counts.read(loop));
+                assertTrue(first.close().isSuccess());
+                assertTrue(second.close().isSuccess());
+                return Counts.read(loop);
+            })).get(5, TimeUnit.SECONDS);
+            await(executing);
+            controller.shutdown();
+            assertTrue(controller.awaitTermination(5, TimeUnit.SECONDS));
+            try {
+                c.connect(address, 2000);
+                d.connect(address, 2000);
+                until(() -> loop.main.size() == 2 && ledger.held() == 4 * NioEndpoint.CONNECTION_BYTES);
+                promise.setSuccess();
+            } finally { sourcesPublished.countDown(); }
+            assertEquals(new Counts(5, 0, 1), batch.get(5, TimeUnit.SECONDS));
+            await(notified);
+            await(due);
+            assertTrue(loop.timerTransferMainPeak > 0);
+            assertTrue(loop.timerTransferMainPeak <= 6);
+            until(() -> ledger.held() == 2 * NioEndpoint.CONNECTION_BYTES);
+            c.getOutputStream().write(frame);
+            d.getOutputStream().write(frame);
+            assertNotNull(accepted.poll(5, TimeUnit.SECONDS));
+            assertNotNull(accepted.poll(5, TimeUnit.SECONDS));
+            endpoint.close();
+            assertTrue(endpoint.terminationFuture().await(5, TimeUnit.SECONDS));
+            assertEquals(new Counts(0, 0, 0), Counts.read(loop));
+            assertEquals(0, ledger.held());
+            System.out.printf("G3 controller terminated before batch: registrations=2, notification=1, deregistrations=2, timerTransferMainPeak=%d, residual=0%n",
+                    loop.timerTransferMainPeak);
+        } finally {
+            sourcesPublished.countDown();
+            controller.shutdownNow();
+        }
+    }
+
     @Test void fullOrdinaryQueueStillAllowsServerRegistrationAndCoalescedControls() throws Exception {
         runControlCompetition(false, false);
     }
@@ -1076,9 +1194,9 @@ public class InstanceCapacityProbeTest {
         }
     }
 
-    private record Stages(int work, int value, int delivery) {}
+    record Stages(int work, int value, int delivery) {}
 
-    private static final class StageSlots {
+    static final class StageSlots {
         private final int workLimit, valueLimit, deliveryLimit;
         private int work, value, delivery;
         private boolean sealed;
@@ -1156,12 +1274,20 @@ public class InstanceCapacityProbeTest {
         private static final Field SCHEDULED = scheduledField();
         final Queue<Runnable> main;
         final Queue<Runnable> tail;
+        volatile int timerTransferMainPeak;
 
         ObservedLoop(IoEventLoopGroup parent, Executor executor, IoHandlerFactory factory,
                      Queue<Runnable> main, Queue<Runnable> tail) {
             super(parent, executor, factory, main, tail, RejectedExecutionHandlers.reject());
             this.main = main;
             this.tail = tail;
+        }
+
+        @Override protected boolean fetchFromScheduledTaskQueue(Queue<Runnable> taskQueue) {
+            int before = scheduledCount();
+            boolean transferred = super.fetchFromScheduledTaskQueue(taskQueue);
+            if (scheduledCount() < before) timerTransferMainPeak = Math.max(timerTransferMainPeak, main.size());
+            return transferred;
         }
 
         int scheduledCount() {
@@ -1180,11 +1306,13 @@ public class InstanceCapacityProbeTest {
         }
     }
 
-    private static final class ObservedGroup extends MultiThreadIoEventLoopGroup {
+    private static class ObservedGroup extends MultiThreadIoEventLoopGroup {
         ObservedGroup() { super(1, NioIoHandler.newFactory()); }
 
+        int mainCapacity() { return 4; }
+
         @Override protected IoEventLoop newChild(Executor executor, IoHandlerFactory factory, Object... args) {
-            return new ObservedLoop(this, executor, factory, new ArrayBlockingQueue<>(4), new ArrayBlockingQueue<>(2));
+            return new ObservedLoop(this, executor, factory, new ArrayBlockingQueue<>(mainCapacity()), new ArrayBlockingQueue<>(2));
         }
     }
 
