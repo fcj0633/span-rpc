@@ -146,6 +146,8 @@ public class RoleLayoutProbeTest {
         var reference = new ReferenceConfig(ExchangeApi.class, endpoint, null);
         try (var clientCodec = CodecAssembly.openDefault(clientConfig.serialization());
              var providerCodec = CodecAssembly.openDefault(providerConfig.serialization())) {
+            assertProductionCachePolicy(clientCodec);
+            assertProductionCachePolicy(providerCodec);
             var client = new ProtocolAssembly(clientConfig.transport(), clientCodec);
             var provider = new ProtocolAssembly(providerConfig.transport(), providerCodec);
             var clientOld = client.prepare(clientConfig.prepareReference(reference).catalog());
@@ -213,10 +215,10 @@ public class RoleLayoutProbeTest {
                     new Object[]{providerConfig, providerDefinitionNext, providerNext, provider, providerCodec},
                     () -> providerConfig.prepareExposure(ExchangeApi.class, target),
                     declaration -> provider.prepare(declaration.catalog()));
-            verifyStageBudget("client", 2, 2, 2, clientConfig.transport(),
+            verifyStageBudget("client", 2, 2, 2, clientConfig.transport(), clientRole,
                     () -> (Wide) client.readValue(clientNext, method, reply, 0, reply.length, () -> false),
                     () -> client.prepare(clientConfig.prepareReference(reference).catalog()));
-            verifyStageBudget("provider", 2, 3, 3, providerConfig.transport(),
+            verifyStageBudget("provider", 2, 3, 3, providerConfig.transport(), providerRole,
                     () -> (Wide) provider.readArguments(providerNext, request, 0, request.length, () -> false).arguments()[0],
                     () -> {
                         var binding = providerConfig.prepareExposure(ExchangeApi.class, target);
@@ -227,6 +229,18 @@ public class RoleLayoutProbeTest {
                     clientAllocated, providerAllocated);
             java.lang.ref.Reference.reachabilityFence(providerDefinitionNext);
         }
+    }
+
+    private static void assertProductionCachePolicy(CodecAssembly assembly) throws Exception {
+        var codecField = CodecAssembly.class.getDeclaredField("codec");
+        assertTrue(codecField.trySetAccessible());
+        var codec = codecField.get(assembly);
+        var factoryField = codec.getClass().getDeclaredField("factory");
+        assertTrue(factoryField.trySetAccessible());
+        var factory = (com.fasterxml.jackson.core.JsonFactory) factoryField.get(codec);
+        assertSame(com.fasterxml.jackson.core.util.JsonRecyclerPools.nonRecyclingPool(), factory._getRecyclerPool());
+        assertFalse(factory.isEnabled(com.fasterxml.jackson.core.JsonFactory.Feature.CANONICALIZE_FIELD_NAMES));
+        assertFalse(factory.isEnabled(com.fasterxml.jackson.core.JsonFactory.Feature.INTERN_FIELD_NAMES));
     }
 
     @FunctionalInterface
@@ -280,7 +294,8 @@ public class RoleLayoutProbeTest {
             if (!seen.add(value)) continue;
             Class<?> type = value.getClass();
             if (!type.isArray() && !type.getName().startsWith("edu.swu.fcj.spanrpc.")
-                    && !type.getName().startsWith("java.util.") && type != String.class) {
+                    && !type.getName().startsWith("java.util.")
+                    && !type.getName().startsWith("com.fasterxml.jackson.core.") && type != String.class) {
                 frontier++;
                 frontierBytes = Math.addExact(frontierBytes, sizes.getObjectSize(value));
                 continue;
@@ -309,7 +324,7 @@ public class RoleLayoutProbeTest {
     }
 
     private static void verifyStageBudget(String role, int work, int values, int delivery,
-                                          TransportConfig transport, RestoreValue recover,
+                                          TransportConfig transport, GraphSample roleGraph, RestoreValue recover,
                                           java.util.function.Supplier<Object> prepareReplacement) throws Exception {
         var slots = new InstanceCapacityProbeTest.StageSlots(work, values, delivery);
         record Ready(Wide value, InstanceCapacityProbeTest.StageSlots.Permit permit) {}
@@ -391,6 +406,10 @@ public class RoleLayoutProbeTest {
                 role, work, values, delivery, subtotal);
         System.out.printf("G3 parallel role=%s concurrent=%d allocationAtBarrier=%d allocationTotal=%d preparationAllocated=%d%n",
                 role, work, allocatedAtBarrier.get(), allocatedTotal.get(), preparedDuringRecovery);
+        long metadata = Math.addExact(roleGraph.bytes(), roleGraph.frontierBytes());
+        long sampledAllocation = Math.addExact(allocatedTotal.get(), preparedDuringRecovery);
+        System.out.printf("G3 role budget role=%s stageEnvelope=%d observedMetadata=%d scopedAllocation=%d sampleTotal=%d%n",
+                role, subtotal, metadata, sampledAllocation, Math.addExact(Math.addExact(subtotal, metadata), sampledAllocation));
     }
 
     private static void verifyFrameBudget(byte[] bytes, String role) throws Exception {

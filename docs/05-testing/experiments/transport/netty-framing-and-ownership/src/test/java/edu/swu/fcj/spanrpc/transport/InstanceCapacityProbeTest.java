@@ -241,6 +241,85 @@ public class InstanceCapacityProbeTest {
         }
     }
 
+    @Test void terminatedWorkerRequiresSeparateInboundAndNettyOutboundRelease() throws Exception {
+        try (var fixture = new Fixture()) {
+            var loop = fixture.loop;
+            var channel = fixture.channel;
+            var frame = packet(21, "\"partial\"");
+            fixture.socket.getOutputStream().write(Arrays.copyOf(frame, HEADER + 1));
+            until(() -> fixture.ledger.held() == NioEndpoint.CONNECTION_BYTES + frame.length);
+            var receiver = channel.pipeline().context(FrameReceiver.class);
+            assertNotNull(receiver);
+            var outbound = channel.unsafe().outboundBuffer();
+            var flushed = io.netty.buffer.Unpooled.directBuffer(32, 32).writeZero(32);
+            var unflushed = io.netty.buffer.Unpooled.directBuffer(32, 32).writeZero(32);
+            var flushedResult = channel.newPromise();
+            var unflushedResult = channel.newPromise();
+            var callbacks = new AtomicInteger();
+            var flushedPermit = fixture.ledger.tryAcquire(32);
+            var unflushedPermit = fixture.ledger.tryAcquire(32);
+            assertNotNull(flushedPermit);
+            assertNotNull(unflushedPermit);
+            flushedResult.addListener(done -> {
+                if (flushed.refCnt() == 0) flushedPermit.release();
+                callbacks.incrementAndGet();
+            });
+            unflushedResult.addListener(done -> {
+                if (unflushed.refCnt() == 0) unflushedPermit.release();
+                callbacks.incrementAndGet();
+            });
+            loop.submit(() -> {
+                channel.unsafe().write(flushed, flushedResult);
+                outbound.addFlush();
+                channel.unsafe().write(unflushed, unflushedResult);
+                assertSame(flushed, outbound.current());
+            }).get(5, TimeUnit.SECONDS);
+            loop.execute(() -> loop.failRun = true);
+            assertTrue(loop.terminationFuture().await(5, TimeUnit.SECONDS));
+            assertEquals(1, flushed.refCnt());
+            assertEquals(1, unflushed.refCnt());
+            assertFalse(flushedResult.isDone());
+            assertFalse(unflushedResult.isDone());
+
+            // 故障夹具独占已退出 worker 的对象。Netty 私有队列入口只用于辨别责任。
+            var socketAccessor = NioSocketChannel.class.getDeclaredMethod("javaChannel");
+            assertTrue(socketAccessor.trySetAccessible());
+            ((java.nio.channels.SocketChannel) socketAccessor.invoke(channel)).close();
+            receiver.handler().handlerRemoved(receiver);
+            receiver.handler().handlerRemoved(receiver);
+            assertEquals(NioEndpoint.CONNECTION_BYTES + 64, fixture.ledger.held());
+            assertEquals(1, flushed.refCnt());
+            assertEquals(1, unflushed.refCnt());
+
+            var failFlushed = outbound.getClass().getDeclaredMethod("failFlushed", Throwable.class, boolean.class);
+            var close = outbound.getClass().getDeclaredMethod("close", Throwable.class, boolean.class);
+            assertTrue(failFlushed.trySetAccessible());
+            assertTrue(close.trySetAccessible());
+            var detached = new java.util.concurrent.atomic.AtomicBoolean();
+            java.util.concurrent.Callable<Boolean> drainOnce = () -> {
+                if (!detached.compareAndSet(false, true)) return false;
+                var cause = new java.nio.channels.ClosedChannelException();
+                failFlushed.invoke(outbound, cause, false);
+                close.invoke(outbound, cause, false);
+                return true;
+            };
+            assertTrue(drainOnce.call());
+            assertFalse(drainOnce.call());
+            assertEquals(0, flushed.refCnt());
+            assertEquals(0, unflushed.refCnt());
+            assertInstanceOf(java.nio.channels.ClosedChannelException.class, flushedResult.cause());
+            assertInstanceOf(java.nio.channels.ClosedChannelException.class, unflushedResult.cause());
+            assertEquals(0, callbacks.get());
+            assertEquals(NioEndpoint.CONNECTION_BYTES + 64, fixture.ledger.held());
+            // Isolate the buffer receipts from the connection permit, which is still owned by NioEndpoint.
+            flushedPermit.release();
+            unflushedPermit.release();
+            assertEquals(NioEndpoint.CONNECTION_BYTES, fixture.ledger.held());
+            System.out.printf("G3 fault ownership: partial=%d outbound=64 publishedCallbacks=%d connectionResidual=%d%n",
+                    frame.length, callbacks.get(), fixture.ledger.held());
+        }
+    }
+
     @Test void registrationWakeTailAndTimerCancellationAreCountedSeparately() throws Exception {
         try (var fixture = new Fixture()) {
             var loop = fixture.loop;
