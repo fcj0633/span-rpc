@@ -53,6 +53,8 @@ public class RoleLayoutProbeTest {
         }
         var output = temp.resolve("layout.log");
         var process = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "--add-opens=java.base/java.util=ALL-UNNAMED",
+                "--add-opens=java.base/java.lang=ALL-UNNAMED",
                 "-javaagent:" + agent, "-cp", System.getProperty("surefire.test.class.path", System.getProperty("java.class.path")),
                 getClass().getName()).redirectErrorStream(true).redirectOutput(output.toFile()).start();
         try {
@@ -184,6 +186,15 @@ public class RoleLayoutProbeTest {
                     shallowRoots(providerConfig, providerDefinitionOld, providerDefinitionNext,
                             providerDefinitionOld.catalog(), providerDefinitionNext.catalog(), providerOld,
                             providerNext, providerOld.entries(), providerNext.entries(), providerCodec, provider));
+            var clientRole = inspectGraph(clientConfig, clientCatalog, clientOld, clientNext, client, clientCodec);
+            var providerRole = inspectGraph(providerConfig, providerDefinitionOld, providerDefinitionNext,
+                    providerOld, providerNext, provider, providerCodec);
+            var clientDirectories = inspectGraph(clientOld, clientNext);
+            var providerDirectories = inspectGraph(providerDefinitionOld, providerDefinitionNext, providerOld, providerNext);
+            assertTrue(clientRole.bytes() >= clientDirectories.bytes());
+            assertTrue(providerRole.bytes() >= providerDirectories.bytes());
+            System.out.printf("G3 graph clientDirectory=%s providerDirectory=%s clientRole=%s providerRole=%s%n",
+                    clientDirectories, providerDirectories, clientRole, providerRole);
             clientOld = null;
             providerOld = null;
             providerDefinitionOld = null;
@@ -213,6 +224,48 @@ public class RoleLayoutProbeTest {
         long bytes = 0;
         for (var root : roots) if (seen.add(root)) bytes = Math.addExact(bytes, sizes.getObjectSize(root));
         return bytes;
+    }
+
+    private record GraphSample(long bytes, int objects, int frontier) {}
+
+    // 仅遍历本地发布结构及可打开的 JDK 容器。外部对象以边界计数。
+    private static GraphSample inspectGraph(Object... roots) throws IllegalAccessException {
+        var todo = new java.util.ArrayDeque<Object>();
+        java.util.Collections.addAll(todo, roots);
+        var seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<Object, Boolean>());
+        long bytes = 0;
+        int objects = 0;
+        int frontier = 0;
+        while (!todo.isEmpty()) {
+            Object value = todo.removeFirst();
+            if (!seen.add(value)) continue;
+            Class<?> type = value.getClass();
+            if (!type.isArray() && !type.getName().startsWith("edu.swu.fcj.spanrpc.")
+                    && !type.getName().startsWith("java.util.") && type != String.class) {
+                frontier++;
+                continue;
+            }
+            bytes = Math.addExact(bytes, sizes.getObjectSize(value));
+            objects++;
+            if (type.isArray()) {
+                if (value instanceof Object[] array) {
+                    for (Object entry : array) if (entry != null) todo.addLast(entry);
+                }
+                continue;
+            }
+            for (Class<?> owner = type; owner != null; owner = owner.getSuperclass()) {
+                for (var field : owner.getDeclaredFields()) {
+                    if (java.lang.reflect.Modifier.isStatic(field.getModifiers()) || field.getType().isPrimitive()) continue;
+                    if (!field.trySetAccessible()) {
+                        frontier++;
+                        continue;
+                    }
+                    Object member = field.get(value);
+                    if (member != null) todo.addLast(member);
+                }
+            }
+        }
+        return new GraphSample(bytes, objects, frontier);
     }
 
     private static void verifyStageBudget(String role, int work, int values, int delivery,

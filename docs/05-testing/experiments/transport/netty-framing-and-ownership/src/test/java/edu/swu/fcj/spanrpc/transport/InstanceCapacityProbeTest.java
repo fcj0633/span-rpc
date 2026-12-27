@@ -88,6 +88,84 @@ public class InstanceCapacityProbeTest {
         }
     }
 
+    @Test void partialFrameAndNettyConnectDeadlineBecomeDueBeforeSameDrain() throws Exception {
+        var config = new TransportConfig(CONFIG.maxFrameBytes(), 500);
+        try (var fixture = new Fixture(config)) {
+            // 保留真实 Netty 建连超时路径，用挂起的底层 connect 控制完成顺序。
+            var connecting = new NioSocketChannel() {
+                @Override protected boolean doConnect(java.net.SocketAddress remote, java.net.SocketAddress local) {
+                    return false;
+                }
+            };
+            var loop = fixture.loop;
+            var paused = new CountDownLatch(1);
+            var resume = new CountDownLatch(1);
+            var pending = new AtomicReference<io.netty.channel.ChannelFuture>();
+            try {
+                assertTrue(loop.register(connecting).await(5, TimeUnit.SECONDS));
+                var packet = packet(17, "\"partial\"");
+                fixture.socket.getOutputStream().write(Arrays.copyOf(packet, HEADER + 1));
+                until(() -> fixture.ledger.held() == NioEndpoint.CONNECTION_BYTES + packet.length);
+                loop.execute(() -> {
+                    assertEquals(1, loop.scheduledCount());
+                    connecting.config().setConnectTimeoutMillis(200);
+                    pending.set(connecting.connect(fixture.address));
+                    assertFalse(pending.get().isDone());
+                    assertEquals(2, loop.scheduledCount());
+                    paused.countDown();
+                    await(resume);
+                });
+                await(paused);
+                // 两个期限都在暂停前开始。等待超过较长的部分帧期限后释放循环。
+                Thread.sleep(600);
+                assertEquals(2, loop.scheduledCount());
+                assertFalse(pending.get().isDone());
+                resume.countDown();
+                assertTrue(pending.get().await(5, TimeUnit.SECONDS));
+                assertInstanceOf(io.netty.channel.ConnectTimeoutException.class, pending.get().cause());
+                assertTrue(connecting.closeFuture().await(5, TimeUnit.SECONDS));
+                until(() -> fixture.ledger.held() == 0);
+                assertEquals(2, loop.timerTransferBatchPeak);
+                System.out.printf("G3 simultaneous partial/connect deadlines: migrated=%d main=%d residual=%d%n",
+                        loop.timerTransferBatchPeak, loop.timerTransferMainPeak, fixture.ledger.held());
+            } finally {
+                resume.countDown();
+                connecting.close();
+            }
+        }
+    }
+
+    @Test void observeRegisteredConnectionAfterUnexpectedWorkerTermination() throws Exception {
+        try (var fixture = new Fixture()) {
+            var loop = fixture.loop;
+            assertTrue(fixture.channel.isRegistered());
+            assertEquals(NioEndpoint.CONNECTION_BYTES, fixture.ledger.held());
+            loop.execute(() -> loop.failRun = true);
+            assertTrue(loop.terminationFuture().await(5, TimeUnit.SECONDS));
+            assertTrue(loop.isTerminated());
+            boolean open = fixture.channel.isOpen();
+            int retained = fixture.ledger.held();
+            try {
+                System.out.printf("G3 worker fault: open=%s closeFuture=%s retained=%d%n",
+                        open, fixture.channel.closeFuture().isDone(), retained);
+                assertTrue(open);
+                assertEquals(NioEndpoint.CONNECTION_BYTES, retained);
+                var close = fixture.channel.close();
+                assertTrue(close.isDone());
+                assertInstanceOf(RejectedExecutionException.class, close.cause());
+            } finally {
+                // Only dispose the underlying socket for this isolated fault fixture.
+                var socketAccessor = NioSocketChannel.class.getDeclaredMethod("javaChannel");
+                assertTrue(socketAccessor.trySetAccessible());
+                ((java.nio.channels.SocketChannel) socketAccessor.invoke(fixture.channel)).close();
+            }
+            assertFalse(fixture.channel.isOpen());
+            assertEquals(NioEndpoint.CONNECTION_BYTES, fixture.ledger.held());
+            fixture.socket.setSoTimeout(2000);
+            assertEquals(-1, fixture.socket.getInputStream().read());
+        }
+    }
+
     @Test void registrationWakeTailAndTimerCancellationAreCountedSeparately() throws Exception {
         try (var fixture = new Fixture()) {
             var loop = fixture.loop;
@@ -1391,6 +1469,8 @@ public class InstanceCapacityProbeTest {
         final Queue<Runnable> main;
         final Queue<Runnable> tail;
         volatile int timerTransferMainPeak;
+        volatile int timerTransferBatchPeak;
+        boolean failRun;
 
         ObservedLoop(IoEventLoopGroup parent, Executor executor, IoHandlerFactory factory,
                      Queue<Runnable> main, Queue<Runnable> tail) {
@@ -1402,8 +1482,17 @@ public class InstanceCapacityProbeTest {
         @Override protected boolean fetchFromScheduledTaskQueue(Queue<Runnable> taskQueue) {
             int before = scheduledCount();
             boolean transferred = super.fetchFromScheduledTaskQueue(taskQueue);
-            if (scheduledCount() < before) timerTransferMainPeak = Math.max(timerTransferMainPeak, main.size());
+            int moved = before - scheduledCount();
+            if (moved > 0) {
+                timerTransferMainPeak = Math.max(timerTransferMainPeak, main.size());
+                timerTransferBatchPeak = Math.max(timerTransferBatchPeak, moved);
+            }
             return transferred;
+        }
+
+        @Override protected int runIo() {
+            if (failRun) throw new IllegalStateException("Injected worker failure");
+            return super.runIo();
         }
 
         int scheduledCount() {
@@ -1438,7 +1527,7 @@ public class InstanceCapacityProbeTest {
         final ObservedGroup group = new ObservedGroup();
         final ObservedLoop loop = (ObservedLoop) group.next();
         private final ArrayBlockingQueue<FrameLease> inbound = new ArrayBlockingQueue<>(3);
-        final NioEndpoint endpoint = new NioEndpoint(CONFIG, 2, 3, ledger, (channel, frame) -> inbound.offer(frame), null, group);
+        final NioEndpoint endpoint;
         final ServerSocket listener = new ServerSocket();
         final InetSocketAddress address;
         final NioSocketChannel channel;
@@ -1450,6 +1539,11 @@ public class InstanceCapacityProbeTest {
         private DirectorySlots.Directory stringDirectory;
 
         Fixture() throws Exception {
+            this(CONFIG);
+        }
+
+        Fixture(TransportConfig config) throws Exception {
+            endpoint = new NioEndpoint(config, 2, 3, ledger, (channel, frame) -> inbound.offer(frame), null, group);
             listener.bind(new InetSocketAddress("127.0.0.1", 0));
             listener.setSoTimeout(5000);
             address = (InetSocketAddress) listener.getLocalSocketAddress();
