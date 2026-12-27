@@ -82,7 +82,7 @@ D2 网络分项已通过固定帧与可信路由、NIO 有界组帧、有限写�
 | [D1-04](tasks/D1-04-基础配置及校验.md) | 已通过生产局部验收 | [04 配置管理](../03-design/04-配置管理设计.md)，[CFG-A01～07](tasks/D1-04-基础配置及校验.md#5-实施与验收记录)、119项 core 测试及 C1～C4 复验 |
 | [D1-05](tasks/D1-05-时间预算与生命周期基础.md) | 局部验收通过 | [05 时间与生命周期](../03-design/05-时间与生命周期基础设计.md)，T1～T4 与 [TL-A01～08](tasks/D1-05-时间预算与生命周期基础.md#5-实施与验收记录) 通过 |
 | D1-V2 | 进行中 | [总体路线](../03-design/06A-序列化总体技术路线评审.md)已确认，[格式专项](../03-design/06C-序列化格式与对象映射专项评审.md)后已制定[验证计划](tasks/D1-V2-序列化验证.md#11-格式评审后的验证计划)，[单视图 DTO 贯通实验](../05-testing/experiments/serialization/dto-property-binding/README.md#5-t--从方法目录到嵌套对象)局部通过，继承属性及递归类型 [H/R 组](../05-testing/experiments/serialization/dto-property-binding/README.md#6-h--继承泛型及桥接) 已补证，[S/A/K 基础值与容器合同](../05-testing/experiments/serialization/json-type-contract-and-limits/README.md#5-sak-基础值数组与容器合同)局部通过，[UTF-8 与 byte[] 表示专项](../05-testing/experiments/serialization/utf8-and-byte-array-representation/README.md)完成，[V2-03 多视图及准备机制](../03-design/06F-方法级多视图与计划准备设计.md)已有局部证据，[V2-04 过程保护与替换机制](../03-design/06G-序列化资源保护与替换机制设计.md)局部通过，[V2-05 综合实施合同](../03-design/06H-序列化实施合同与准入评审.md)推荐获确认，[D1-02A目录补强](tasks/D1-02A-可信方法目录有界准备补强.md)局部验收通过，[D2-SER实施任务组](tasks/D2-SER-序列化实施任务组.md)按准入推进，实例容量/运输仍待证 |
-| D1.5-G1~G3 | G1/G3已取得 V3局部证据，共享合同仍待验证 | G2实际业务入口、G1真实多边界、G3实例控制与释放仍按原门槛 |
+| D1.5-G1~G3 | 已有局部证据，共享合同仍按原门槛 | [G2 独立验收](../05-testing/experiments/transport/netty-framing-and-ownership/README.md#17-d15-g2-生命周期与实际进入)完成，已复现实际进入反例；G1 真实多边界、G3 实例控制与释放按收口记录 |
 | D2~D8 | 规划 | 按阶段细化 |
 
 状态使用待实施/进行中/阻塞/已完成（实际证据）或待验证；失败不得改为通过。每次任务交付记录实际变更、验收结果、未执行、风险、下一步；相关文档和实现同一原子提交。任务设计由负责人审阅关键取舍，Agent执行实现与验证。改变正式需求、优先级、行为或门槛必须先取得批准。
