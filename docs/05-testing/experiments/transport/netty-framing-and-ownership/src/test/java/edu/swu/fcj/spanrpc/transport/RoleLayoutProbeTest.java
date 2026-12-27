@@ -195,9 +195,24 @@ public class RoleLayoutProbeTest {
             assertTrue(providerRole.bytes() >= providerDirectories.bytes());
             System.out.printf("G3 graph clientDirectory=%s providerDirectory=%s clientRole=%s providerRole=%s%n",
                     clientDirectories, providerDirectories, clientRole, providerRole);
+            var roleUnion = inspectGraph(clientConfig, clientCatalog, clientOld, clientNext, client, clientCodec,
+                    providerConfig, providerDefinitionOld, providerDefinitionNext, providerOld, providerNext, provider, providerCodec);
+            long shared = clientRole.bytes() + providerRole.bytes() - roleUnion.bytes();
+            long sharedFrontier = clientRole.frontierBytes() + providerRole.frontierBytes() - roleUnion.frontierBytes();
+            assertTrue(shared >= 0);
+            assertTrue(sharedFrontier > 0);
+            System.out.printf("G3 role sharing reachableOnce=%d sharedReachable=%d frontierOnce=%d sharedFrontierShallow=%d%n",
+                    roleUnion.bytes(), shared, roleUnion.frontierBytes(), sharedFrontier);
             clientOld = null;
             providerOld = null;
             providerDefinitionOld = null;
+            observeDirectoryOverlap("client", allocation, new Object[]{clientConfig, clientNext, client, clientCodec},
+                    () -> clientConfig.prepareReference(reference),
+                    declaration -> client.prepare(declaration.catalog()));
+            observeDirectoryOverlap("provider", allocation,
+                    new Object[]{providerConfig, providerDefinitionNext, providerNext, provider, providerCodec},
+                    () -> providerConfig.prepareExposure(ExchangeApi.class, target),
+                    declaration -> provider.prepare(declaration.catalog()));
             verifyStageBudget("client", 2, 2, 2, clientConfig.transport(),
                     () -> (Wide) client.readValue(clientNext, method, reply, 0, reply.length, () -> false),
                     () -> client.prepare(clientConfig.prepareReference(reference).catalog()));
@@ -226,7 +241,30 @@ public class RoleLayoutProbeTest {
         return bytes;
     }
 
-    private record GraphSample(long bytes, int objects, int frontier) {}
+    private static <D> void observeDirectoryOverlap(String role, com.sun.management.ThreadMXBean allocation,
+                                                    Object[] oldRoots, java.util.function.Supplier<D> declare,
+                                                    java.util.function.Function<D, ?> prepare) throws Exception {
+        var before = inspectGraph(oldRoots);
+        long start = allocation.getCurrentThreadAllocatedBytes();
+        var declaration = declare.get();
+        long declarationAllocated = allocation.getCurrentThreadAllocatedBytes() - start;
+        start = allocation.getCurrentThreadAllocatedBytes();
+        var prepared = prepare.apply(declaration);
+        long preparationAllocated = allocation.getCurrentThreadAllocatedBytes() - start;
+        var newOnly = inspectGraph(declaration, prepared);
+        var coexistenceRoots = java.util.Arrays.copyOf(oldRoots, oldRoots.length + 2);
+        coexistenceRoots[oldRoots.length] = declaration;
+        coexistenceRoots[oldRoots.length + 1] = prepared;
+        var both = inspectGraph(coexistenceRoots);
+        long shared = before.bytes() + newOnly.bytes() - both.bytes();
+        assertTrue(shared >= 0);
+        assertTrue(both.bytes() >= before.bytes());
+        long scopedUpper = Math.addExact(before.bytes(), Math.addExact(declarationAllocated, preparationAllocated));
+        System.out.printf("G3 preparation overlap role=%s old=%d new=%d both=%d shared=%d declaredAllocated=%d preparedAllocated=%d scopedUpper=%d%n",
+                role, before.bytes(), newOnly.bytes(), both.bytes(), shared, declarationAllocated, preparationAllocated, scopedUpper);
+    }
+
+    private record GraphSample(long bytes, int objects, int frontier, long frontierBytes) {}
 
     // 仅遍历本地发布结构及可打开的 JDK 容器。外部对象以边界计数。
     private static GraphSample inspectGraph(Object... roots) throws IllegalAccessException {
@@ -236,6 +274,7 @@ public class RoleLayoutProbeTest {
         long bytes = 0;
         int objects = 0;
         int frontier = 0;
+        long frontierBytes = 0;
         while (!todo.isEmpty()) {
             Object value = todo.removeFirst();
             if (!seen.add(value)) continue;
@@ -243,6 +282,7 @@ public class RoleLayoutProbeTest {
             if (!type.isArray() && !type.getName().startsWith("edu.swu.fcj.spanrpc.")
                     && !type.getName().startsWith("java.util.") && type != String.class) {
                 frontier++;
+                frontierBytes = Math.addExact(frontierBytes, sizes.getObjectSize(value));
                 continue;
             }
             bytes = Math.addExact(bytes, sizes.getObjectSize(value));
@@ -265,7 +305,7 @@ public class RoleLayoutProbeTest {
                 }
             }
         }
-        return new GraphSample(bytes, objects, frontier);
+        return new GraphSample(bytes, objects, frontier, frontierBytes);
     }
 
     private static void verifyStageBudget(String role, int work, int values, int delivery,

@@ -135,6 +135,81 @@ public class InstanceCapacityProbeTest {
         }
     }
 
+    @Test void explicitOwnerClosesSocketAndReturnsOnlyOwnedPermitsAfterWorkerExit() throws Exception {
+        var group = new ObservedGroup();
+        var loop = (ObservedLoop) group.next();
+        var ledger = new Ledger(32_768);
+        var rawFrame = packet(1, "\"owned\"");
+        var header = new WireProtocol(CONFIG).readHeader(ByteBuffer.wrap(rawFrame));
+        var admission = new FrameAdmission(2, ledger);
+        var connectionPermit = ledger.tryAcquire(NioEndpoint.CONNECTION_BYTES);
+        assertNotNull(connectionPermit);
+        try (var listener = new ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress());
+             var raw = java.nio.channels.SocketChannel.open((InetSocketAddress) listener.getLocalSocketAddress());
+             var peer = listener.accept();
+             var cleanup = Executors.newFixedThreadPool(2);
+             var owned = admission.tryOpen(header);
+             var delivered = admission.tryOpen(header)) {
+            assertNotNull(owned);
+            assertNotNull(delivered);
+            var channel = new NioSocketChannel(raw);
+            assertTrue(loop.register(channel).sync().isSuccess());
+            assertTrue(channel.isRegistered());
+            int heldBefore = NioEndpoint.CONNECTION_BYTES + 2 * rawFrame.length;
+            assertEquals(heldBefore, ledger.held());
+            var record = new TerminatedSocketOwner(loop, raw, owned, connectionPermit);
+            assertFalse(record.tryCleanup());
+            assertEquals(heldBefore, ledger.held());
+            loop.execute(() -> loop.failRun = true);
+            assertTrue(loop.terminationFuture().await(5, TimeUnit.SECONDS));
+            assertTrue(raw.isOpen());
+            assertEquals(heldBefore, ledger.held());
+            var first = cleanup.submit(record::tryCleanup);
+            var second = cleanup.submit(record::tryCleanup);
+            assertNotEquals(first.get(5, TimeUnit.SECONDS), second.get(5, TimeUnit.SECONDS));
+            assertFalse(record.tryCleanup());
+            assertFalse(raw.isOpen());
+            peer.setSoTimeout(2000);
+            assertEquals(-1, peer.getInputStream().read());
+            assertThrows(IllegalStateException.class, owned::borrowBytes);
+            assertEquals(rawFrame.length, delivered.borrowBytes().length);
+            assertEquals(rawFrame.length, ledger.held());
+            delivered.close();
+            assertEquals(0, ledger.held());
+            System.out.printf("G3 explicit owner: baseline=%d postSocketClose=%d final=%d%n",
+                    heldBefore, rawFrame.length, ledger.held());
+        } finally {
+            group.shutdownGracefully(0, 1, TimeUnit.SECONDS);
+            assertTrue(group.terminationFuture().await(5, TimeUnit.SECONDS));
+        }
+    }
+
+    // 实验记录只处理在注册前已明确归属的 Socket 与许可。
+    private static final class TerminatedSocketOwner {
+        private final ObservedLoop worker;
+        private final java.nio.channels.SocketChannel socket;
+        private final FrameLease workerFrame;
+        private ByteCapacity.Reservation connection;
+
+        TerminatedSocketOwner(ObservedLoop worker, java.nio.channels.SocketChannel socket,
+                              FrameLease workerFrame, ByteCapacity.Reservation connection) {
+            this.worker = worker;
+            this.socket = socket;
+            this.workerFrame = workerFrame;
+            this.connection = connection;
+        }
+
+        synchronized boolean tryCleanup() throws java.io.IOException {
+            if (!worker.isTerminated() || connection == null) return false;
+            socket.close();
+            workerFrame.close();
+            var permit = connection;
+            connection = null;
+            permit.release();
+            return true;
+        }
+    }
+
     @Test void observeRegisteredConnectionAfterUnexpectedWorkerTermination() throws Exception {
         try (var fixture = new Fixture()) {
             var loop = fixture.loop;
