@@ -543,6 +543,73 @@ public class InstanceCapacityProbeTest {
         }
     }
 
+    @Test void lateCleanupRetainsConnectionUntilWorkerProcessesCloseAndConcurrentNotification() throws Exception {
+        try (var fixture = new Fixture(); var controller = Executors.newSingleThreadExecutor()) {
+            var loop = fixture.loop;
+            var paused = new CountDownLatch(1);
+            var resume = new CountDownLatch(1);
+            var rejected = new CountDownLatch(3);
+            var observedDeadline = new CompletableFuture<Integer>();
+            var ordinaryDrained = new CountDownLatch(4);
+            var batchEntered = new CountDownLatch(1);
+            var externalPublished = new CountDownLatch(1);
+            var notified = new CountDownLatch(1);
+            var timed = new CountDownLatch(1);
+            var roleClock = new AtomicLong();
+            var closeDeadline = Deadline.fromStart(roleClock::get, 0, 1);
+            var promise = fixture.channel.newPromise();
+            promise.addListener(done -> notified.countDown());
+            try {
+                loop.execute(() -> { paused.countDown(); await(resume); });
+                await(paused);
+                for (int i = 0; i < 4; i++) loop.execute(ordinaryDrained::countDown);
+                var cleanup = controller.submit(() -> {
+                    var guard = Deadline.afterMillis(NanoClock.SYSTEM, 5000);
+                    while (!guard.expired()) {
+                        if (closeDeadline.expired()) observedDeadline.complete(fixture.ledger.held());
+                        try {
+                            var batch = loop.submit(() -> {
+                                batchEntered.countDown();
+                                await(externalPublished);
+                                assertEquals(1, loop.main.size());
+                                loop.schedule(timed::countDown, 0, TimeUnit.NANOSECONDS);
+                                assertEquals(1, loop.scheduledCount());
+                                fixture.channel.close();
+                                return Counts.read(loop);
+                            });
+                            return batch.get(5, TimeUnit.SECONDS);
+                        } catch (RejectedExecutionException full) {
+                            rejected.countDown();
+                        }
+                        Thread.sleep(1);
+                    }
+                    throw new AssertionError("Cleanup retained beyond experiment guard");
+                });
+                await(rejected);
+                roleClock.set(1_000_000);
+                assertEquals(NioEndpoint.CONNECTION_BYTES, observedDeadline.get(5, TimeUnit.SECONDS));
+                assertFalse(cleanup.isDone());
+                assertTrue(fixture.channel.isOpen());
+                resume.countDown();
+                await(ordinaryDrained);
+                await(batchEntered);
+                promise.setSuccess();
+                externalPublished.countDown();
+                var queued = cleanup.get(5, TimeUnit.SECONDS);
+                assertEquals(new Counts(2, 0, 1), queued);
+                await(notified);
+                await(timed);
+                until(() -> fixture.ledger.held() == 0);
+                assertFalse(fixture.endpoint.terminationFuture().isDone());
+                System.out.printf("G3 deadline residual=%d, concurrent close counts=%s, late residual=%d%n",
+                        observedDeadline.get(), queued, fixture.ledger.held());
+            } finally {
+                resume.countDown();
+                externalPublished.countDown();
+            }
+        }
+    }
+
     @Test void fullOrdinaryQueueStillAllowsServerRegistrationAndCoalescedControls() throws Exception {
         runControlCompetition(false, false);
     }
@@ -1195,7 +1262,7 @@ public class InstanceCapacityProbeTest {
         }
     }
 
-    private static final class Ledger implements ByteCapacity {
+    static final class Ledger implements ByteCapacity {
         private final int limit;
         private int held;
 

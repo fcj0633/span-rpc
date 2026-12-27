@@ -161,6 +161,9 @@ public class RoleLayoutProbeTest {
             assertEquals(argument.getName(), result.getName());
             assertEquals(0, held.get());
             assertEquals(sizes.getObjectSize(argument), sizes.getObjectSize(result));
+            verifyFrameBudget(request, "provider");
+            verifyFrameBudget(reply, "client");
+            verifyDirectoryBudget(client, provider, target);
             System.out.printf("G3 role pair request=%d response=%d clientShallow=%d providerShallow=%d clientPrep=%d providerPrep=%d generations=2 each%n",
                     request.length, reply.length, sizes.getObjectSize(result), sizes.getObjectSize(argument),
                     clientAllocated, providerAllocated);
@@ -168,6 +171,89 @@ public class RoleLayoutProbeTest {
             java.lang.ref.Reference.reachabilityFence(providerOld);
             java.lang.ref.Reference.reachabilityFence(providerDefinitionOld);
             java.lang.ref.Reference.reachabilityFence(providerDefinitionNext);
+        }
+    }
+
+    private static void verifyFrameBudget(byte[] bytes, String role) throws Exception {
+        var header = new WireProtocol(new TransportConfig(1624, 5000))
+                .readHeader(java.nio.ByteBuffer.wrap(bytes));
+        for (int difference : new int[]{0, 1}) {
+            var ledger = new InstanceCapacityProbeTest.Ledger(2 * bytes.length - difference);
+            var admission = new FrameAdmission(2, ledger);
+            try (var first = admission.tryOpen(header); var second = admission.tryOpen(header)) {
+                assertNotNull(first);
+                System.arraycopy(bytes, 0, first.borrowBytes(), 0, bytes.length);
+                if (difference == 0) {
+                    assertNotNull(second);
+                    System.arraycopy(bytes, 0, second.borrowBytes(), 0, bytes.length);
+                    assertEquals(2 * bytes.length, ledger.held());
+                } else {
+                    assertNull(second);
+                    assertEquals(bytes.length, ledger.held());
+                }
+                assertNull(admission.tryOpen(header));
+            }
+            try (var retry = admission.tryOpen(header)) {
+                assertNotNull(retry);
+            }
+            assertEquals(0, ledger.held());
+        }
+        System.out.printf("G3 role boundary role=%s frameSlots=2 exact=%d oneLess=%d recovered=true%n",
+                role, 2 * bytes.length, 2 * bytes.length - 1);
+    }
+
+    private static void verifyDirectoryBudget(ProtocolAssembly client, ProtocolAssembly provider, ExchangeService target) {
+        verifyGenerations(() -> client.prepare(MethodCatalog.inspect(ExchangeApi.class)));
+        verifyGenerations(() -> {
+            var definition = ServiceDefinition.prepare(ExchangeApi.class, target);
+            return List.of(definition, provider.prepare(definition.catalog()));
+        });
+    }
+
+    private static void verifyGenerations(java.util.function.Supplier<Object> prepare) {
+        var slots = new GenerationSlots(prepare);
+        var old = slots.prepare();
+        var next = slots.prepare();
+        assertNotNull(old);
+        assertNotNull(next);
+        assertNull(slots.prepare());
+        old.close();
+        try (var replacement = slots.prepare()) {
+            assertNotNull(replacement);
+            assertNull(slots.prepare());
+        } finally {
+            next.close();
+        }
+        assertEquals(2, slots.available.availablePermits());
+    }
+
+    // 实验角色将准备中和实际保有的代次计入同一组固定槽。
+    private static final class GenerationSlots {
+        private final java.util.concurrent.Semaphore available = new java.util.concurrent.Semaphore(2);
+        private final java.util.function.Supplier<Object> prepare;
+
+        GenerationSlots(java.util.function.Supplier<Object> prepare) { this.prepare = prepare; }
+
+        Generation prepare() {
+            if (!available.tryAcquire()) return null;
+            try {
+                return new Generation(prepare.get());
+            } catch (RuntimeException | Error failure) {
+                available.release();
+                throw failure;
+            }
+        }
+
+        private final class Generation implements AutoCloseable {
+            private Object directory;
+
+            Generation(Object directory) { this.directory = directory; }
+
+            @Override public void close() {
+                if (directory == null) return;
+                directory = null;
+                available.release();
+            }
         }
     }
 
