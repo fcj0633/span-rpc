@@ -655,13 +655,102 @@ public class InstanceCapacityProbeTest {
         }
     }
 
+    @Test void lateUnregisteredChildIsReleasedWhenWorkerAlreadyTerminated() throws Exception {
+        var boss = new ObservedGroup();
+        var workers = new ObservedGroup();
+        var ledger = new Ledger(NioEndpoint.CONNECTION_BYTES);
+        var admitted = new CountDownLatch(1);
+        var released = new CountDownLatch(1);
+        ByteCapacity observed = bytes -> {
+            var permit = ledger.tryAcquire(bytes);
+            if (permit == null) return null;
+            admitted.countDown();
+            return () -> {
+                permit.release();
+                released.countDown();
+            };
+        };
+        try (var endpoint = new NioEndpoint(CONFIG, 1, 1, observed, (channel, frame) -> {
+            fail("Terminated worker must not receive a frame");
+            return false;
+        }, boss, workers); var peer = new Socket()) {
+            var listener = endpoint.listen(new InetSocketAddress("127.0.0.1", 0));
+            until(listener::isDone);
+            assertTrue(listener.isSuccess());
+            workers.shutdownGracefully(0, 1, TimeUnit.SECONDS);
+            assertTrue(workers.terminationFuture().await(5, TimeUnit.SECONDS));
+            peer.connect((InetSocketAddress) listener.channel().localAddress(), 2000);
+            peer.setSoTimeout(5000);
+            await(admitted);
+            await(released);
+            assertEquals(-1, peer.getInputStream().read());
+            assertEquals(0, ledger.held());
+        } finally {
+            assertTrue(boss.terminationFuture().await(5, TimeUnit.SECONDS));
+        }
+        System.out.println("G3 worker previously terminated: late child registration refused, permit released");
+    }
+
+    @Test void cleanupRecordSurvivesTwoFailedExecutorsUntilPhysicalRelease() throws Exception {
+        try (var fixture = new Fixture(); var recovery = Executors.newSingleThreadExecutor()) {
+            var paused = new CountDownLatch(1);
+            var resume = new CountDownLatch(1);
+            var retained = new AtomicReference<Runnable>(() -> fixture.channel.close());
+            var retryRejected = new CountDownLatch(1);
+            try {
+                fixture.loop.execute(() -> { paused.countDown(); await(resume); });
+                await(paused);
+                for (int i = 0; i < 4; i++) fixture.loop.execute(() -> {});
+                for (int failurePoint = 0; failurePoint < 2; failurePoint++) {
+                    try (var controller = Executors.newSingleThreadExecutor()) {
+                        int point = failurePoint;
+                        var failed = controller.submit(() -> {
+                            Runnable close = retained.get();
+                            if (point == 1) {
+                                assertThrows(RejectedExecutionException.class, () -> fixture.loop.execute(close));
+                            }
+                            throw new IllegalStateException("Injected control failure");
+                        });
+                        assertInstanceOf(IllegalStateException.class,
+                                assertThrows(ExecutionException.class, () -> failed.get(5, TimeUnit.SECONDS)).getCause());
+                        controller.shutdown();
+                        assertTrue(controller.awaitTermination(5, TimeUnit.SECONDS));
+                    }
+                    assertNotNull(retained.get());
+                    assertEquals(NioEndpoint.CONNECTION_BYTES, fixture.ledger.held());
+                }
+                var cleaned = recovery.submit(() -> {
+                    var guard = Deadline.afterMillis(NanoClock.SYSTEM, 5000);
+                    while (!guard.expired()) {
+                        try {
+                            fixture.loop.submit(retained.get()).get(5, TimeUnit.SECONDS);
+                            until(() -> fixture.ledger.held() == 0);
+                            retained.set(null);
+                            return null;
+                        } catch (RejectedExecutionException full) {
+                            retryRejected.countDown();
+                        }
+                        Thread.sleep(1);
+                    }
+                    throw new AssertionError("Cleanup record remained retained");
+                });
+                await(retryRejected);
+                resume.countDown();
+                cleaned.get(5, TimeUnit.SECONDS);
+                assertNull(retained.get());
+                assertEquals(0, fixture.ledger.held());
+                System.out.println("G3 two injected control failures: record kept through both terminations; residual=0");
+            } finally { resume.countDown(); }
+        }
+    }
+
     @Test void acceptedBatchSurvivesControllerExitWithRegistrationsNotificationAndTimerTransfer() throws Exception {
         var boss = new ObservedGroup();
         var workers = new ObservedGroup() {
-            @Override int mainCapacity() { return 6; }
+            @Override int mainCapacity() { return 8; }
         };
         var loop = (ObservedLoop) workers.next();
-        var ledger = new Ledger(4 * NioEndpoint.CONNECTION_BYTES);
+        var ledger = new Ledger(4 * NioEndpoint.CONNECTION_BYTES + 4096);
         var accepted = new ArrayBlockingQueue<NioSocketChannel>(4);
         var endpoint = new NioEndpoint(CONFIG, 4, 4, ledger, (channel, frame) -> {
             frame.close();
@@ -672,7 +761,8 @@ public class InstanceCapacityProbeTest {
         var sourcesPublished = new CountDownLatch(1);
         var notified = new CountDownLatch(1);
         var due = new CountDownLatch(1);
-        try (endpoint; var a = new Socket(); var b = new Socket(); var c = new Socket(); var d = new Socket()) {
+        try (endpoint; var codec = CodecAssembly.openDefault(SerializationConfig.defaults());
+             var a = new Socket(); var b = new Socket(); var c = new Socket(); var d = new Socket()) {
             var listener = endpoint.listen(new InetSocketAddress("127.0.0.1", 0));
             until(listener::isDone);
             assertTrue(listener.isSuccess());
@@ -686,42 +776,68 @@ public class InstanceCapacityProbeTest {
             var second = accepted.poll(5, TimeUnit.SECONDS);
             assertNotNull(first);
             assertNotNull(second);
-            var promise = first.newPromise();
-            promise.addListener(done -> notified.countDown());
-            var batch = controller.submit(() -> loop.submit(() -> {
-                loop.schedule(due::countDown, 0, TimeUnit.NANOSECONDS);
-                executing.countDown();
-                await(sourcesPublished);
-                assertEquals(new Counts(3, 0, 1), Counts.read(loop));
-                assertTrue(first.close().isSuccess());
-                assertTrue(second.close().isSuccess());
-                return Counts.read(loop);
-            })).get(5, TimeUnit.SECONDS);
-            await(executing);
-            controller.shutdown();
-            assertTrue(controller.awaitTermination(5, TimeUnit.SECONDS));
-            try {
-                c.connect(address, 2000);
-                d.connect(address, 2000);
-                until(() -> loop.main.size() == 2 && ledger.held() == 4 * NioEndpoint.CONNECTION_BYTES);
-                promise.setSuccess();
-            } finally { sourcesPublished.countDown(); }
-            assertEquals(new Counts(5, 0, 1), batch.get(5, TimeUnit.SECONDS));
-            await(notified);
-            await(due);
-            assertTrue(loop.timerTransferMainPeak > 0);
-            assertTrue(loop.timerTransferMainPeak <= 6);
-            until(() -> ledger.held() == 2 * NioEndpoint.CONNECTION_BYTES);
-            c.getOutputStream().write(frame);
-            d.getOutputStream().write(frame);
-            assertNotNull(accepted.poll(5, TimeUnit.SECONDS));
-            assertNotNull(accepted.poll(5, TimeUnit.SECONDS));
-            endpoint.close();
-            assertTrue(endpoint.terminationFuture().await(5, TimeUnit.SECONDS));
-            assertEquals(new Counts(0, 0, 0), Counts.read(loop));
-            assertEquals(0, ledger.held());
-            System.out.printf("G3 controller terminated before batch: registrations=2, notification=1, deregistrations=2, timerTransferMainPeak=%d, residual=0%n",
-                    loop.timerTransferMainPeak);
+            assertSame(loop, first.eventLoop());
+            assertSame(loop, second.eventLoop());
+            var writes = new WriteAdmission(2, ledger);
+            var firstMailbox = loop.submit(() -> TxMailbox.attach(first, 1, writes)).get(5, TimeUnit.SECONDS);
+            var secondMailbox = loop.submit(() -> TxMailbox.attach(second, 1, writes)).get(5, TimeUnit.SECONDS);
+            var catalog = MethodCatalog.inspect(Api.class);
+            var method = catalog.find(new MethodSignature("echo", List.of())).orElseThrow();
+            var protocol = new ProtocolAssembly(CONFIG, codec);
+            var directory = protocol.prepare(catalog);
+            byte[] partial = packet(2, "\"pending\"");
+            a.getOutputStream().write(Arrays.copyOf(partial, HEADER + 1));
+            b.getOutputStream().write(Arrays.copyOf(partial, HEADER + 1));
+            int liveWithFrames = 2 * (NioEndpoint.CONNECTION_BYTES + partial.length);
+            until(() -> ledger.held() == liveWithFrames);
+            try (var firstWrite = firstMailbox.prepare(protocol.writeValue(directory, method, 3, "one", ledger, RUNNING), RUNNING);
+                 var secondWrite = secondMailbox.prepare(protocol.writeValue(directory, method, 4, "two", ledger, RUNNING), RUNNING)) {
+                var deadline = Deadline.afterMillis(NanoClock.SYSTEM, 5000);
+                assertEquals(TxMailbox.Admission.ACCEPTED, firstMailbox.tryAdmit(firstWrite, deadline));
+                assertEquals(TxMailbox.Admission.ACCEPTED, secondMailbox.tryAdmit(secondWrite, deadline));
+                int beforeRegistrations = ledger.held();
+                var promise = first.newPromise();
+                promise.addListener(done -> notified.countDown());
+                var batch = controller.submit(() -> loop.submit(() -> {
+                    loop.schedule(due::countDown, 0, TimeUnit.NANOSECONDS);
+                    executing.countDown();
+                    await(sourcesPublished);
+                    assertEquals(new Counts(5, 0, 3), Counts.read(loop));
+                    assertTrue(first.close().isSuccess());
+                    assertTrue(second.close().isSuccess());
+                    return Counts.read(loop);
+                })).get(5, TimeUnit.SECONDS);
+                await(executing);
+                controller.shutdown();
+                assertTrue(controller.awaitTermination(5, TimeUnit.SECONDS));
+                try {
+                    c.connect(address, 2000);
+                    d.connect(address, 2000);
+                    until(() -> loop.main.size() == 2 && ledger.held() == beforeRegistrations + 2 * NioEndpoint.CONNECTION_BYTES);
+                    promise.setSuccess();
+                    firstMailbox.requestDrain();
+                    secondMailbox.requestDrain();
+                } finally { sourcesPublished.countDown(); }
+                assertEquals(new Counts(7, 0, 3), batch.get(5, TimeUnit.SECONDS));
+                await(notified);
+                await(due);
+                assertTrue(loop.timerTransferMainPeak > 0);
+                assertTrue(loop.timerTransferMainPeak <= 8);
+                until(() -> ledger.held() == 2 * NioEndpoint.CONNECTION_BYTES);
+                c.getOutputStream().write(frame);
+                d.getOutputStream().write(frame);
+                assertNotNull(accepted.poll(5, TimeUnit.SECONDS));
+                assertNotNull(accepted.poll(5, TimeUnit.SECONDS));
+                endpoint.close();
+                assertTrue(endpoint.terminationFuture().await(5, TimeUnit.SECONDS));
+                assertEquals(new Counts(0, 0, 0), Counts.read(loop));
+                assertEquals(0, ledger.held());
+                assertEquals(0, writes.outstanding());
+                assertTrue(firstWrite.outcome().isPresent());
+                assertTrue(secondWrite.outcome().isPresent());
+                System.out.printf("G3 worker concentrated: registrations=2 mailboxWakes=2 notification=1 deregistrations=2 partialTimers=2 dueTimer=1 timerTransferMainPeak=%d residual=0%n",
+                        loop.timerTransferMainPeak);
+            }
         } finally {
             sourcesPublished.countDown();
             controller.shutdownNow();

@@ -71,9 +71,14 @@ public class RoleLayoutProbeTest {
     }
 
     public static class Small {
+        static final ThreadLocal<Runnable> duringRestore = new ThreadLocal<>();
         private String name;
         public String getName() { return name; }
-        public void setName(String name) { this.name = name; }
+        public void setName(String name) {
+            var observer = duringRestore.get();
+            if (observer != null) observer.run();
+            this.name = name;
+        }
     }
 
     public static final class Wide extends Small {
@@ -173,16 +178,27 @@ public class RoleLayoutProbeTest {
             verifyFrameBudget(request, "provider");
             verifyFrameBudget(reply, "client");
             verifyDirectoryBudget(client, provider, target);
+            System.out.printf("G3 directory shallow roots client=%d provider=%d%n",
+                    shallowRoots(clientConfig, clientCatalog, clientOld, clientNext,
+                            clientOld.entries(), clientNext.entries(), clientCodec, client),
+                    shallowRoots(providerConfig, providerDefinitionOld, providerDefinitionNext,
+                            providerDefinitionOld.catalog(), providerDefinitionNext.catalog(), providerOld,
+                            providerNext, providerOld.entries(), providerNext.entries(), providerCodec, provider));
+            clientOld = null;
+            providerOld = null;
+            providerDefinitionOld = null;
             verifyStageBudget("client", 2, 2, 2, clientConfig.transport(),
-                    () -> (Wide) client.readValue(clientNext, method, reply, 0, reply.length, () -> false));
+                    () -> (Wide) client.readValue(clientNext, method, reply, 0, reply.length, () -> false),
+                    () -> client.prepare(clientConfig.prepareReference(reference).catalog()));
             verifyStageBudget("provider", 2, 3, 3, providerConfig.transport(),
-                    () -> (Wide) provider.readArguments(providerNext, request, 0, request.length, () -> false).arguments()[0]);
+                    () -> (Wide) provider.readArguments(providerNext, request, 0, request.length, () -> false).arguments()[0],
+                    () -> {
+                        var binding = providerConfig.prepareExposure(ExchangeApi.class, target);
+                        return List.of(binding, provider.prepare(binding.catalog()));
+                    });
             System.out.printf("G3 role pair request=%d response=%d clientShallow=%d providerShallow=%d clientPrep=%d providerPrep=%d generations=2 each%n",
                     request.length, reply.length, sizes.getObjectSize(result), sizes.getObjectSize(argument),
                     clientAllocated, providerAllocated);
-            java.lang.ref.Reference.reachabilityFence(clientOld);
-            java.lang.ref.Reference.reachabilityFence(providerOld);
-            java.lang.ref.Reference.reachabilityFence(providerDefinitionOld);
             java.lang.ref.Reference.reachabilityFence(providerDefinitionNext);
         }
     }
@@ -192,12 +208,65 @@ public class RoleLayoutProbeTest {
         Wide restore() throws Exception;
     }
 
+    private static long shallowRoots(Object... roots) {
+        var seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<Object, Boolean>());
+        long bytes = 0;
+        for (var root : roots) if (seen.add(root)) bytes = Math.addExact(bytes, sizes.getObjectSize(root));
+        return bytes;
+    }
+
     private static void verifyStageBudget(String role, int work, int values, int delivery,
-                                          TransportConfig transport, RestoreValue recover) throws Exception {
+                                          TransportConfig transport, RestoreValue recover,
+                                          java.util.function.Supplier<Object> prepareReplacement) throws Exception {
         var slots = new InstanceCapacityProbeTest.StageSlots(work, values, delivery);
         record Ready(Wide value, InstanceCapacityProbeTest.StageSlots.Permit permit) {}
         var completed = new java.util.concurrent.ArrayBlockingQueue<Ready>(delivery);
-        for (int count = 0; count < values; ) {
+        var enteredSetter = new java.util.concurrent.CountDownLatch(work);
+        var resume = new java.util.concurrent.CountDownLatch(1);
+        var allocatedAtBarrier = new java.util.concurrent.atomic.AtomicLong();
+        var allocatedTotal = new java.util.concurrent.atomic.AtomicLong();
+        var allocation = (com.sun.management.ThreadMXBean) ManagementFactory.getThreadMXBean();
+        long preparedDuringRecovery;
+        try (var workers = java.util.concurrent.Executors.newFixedThreadPool(work)) {
+            var pending = new java.util.ArrayList<java.util.concurrent.Future<Ready>>();
+            try {
+                for (int j = 0; j < work; j++) {
+                    var permit = slots.tryAdmit();
+                    assertNotNull(permit);
+                    pending.add(workers.submit(() -> {
+                        long start = allocation.getCurrentThreadAllocatedBytes();
+                        Small.duringRestore.set(() -> {
+                            allocatedAtBarrier.addAndGet(allocation.getCurrentThreadAllocatedBytes() - start);
+                            enteredSetter.countDown();
+                            try {
+                                assertTrue(resume.await(5, TimeUnit.SECONDS));
+                            } catch (InterruptedException failure) {
+                                Thread.currentThread().interrupt();
+                                throw new AssertionError(failure);
+                            }
+                        });
+                        try {
+                            var value = recover.restore();
+                            allocatedTotal.addAndGet(allocation.getCurrentThreadAllocatedBytes() - start);
+                            return new Ready(value, permit);
+                        } finally { Small.duringRestore.remove(); }
+                    }));
+                }
+                assertTrue(enteredSetter.await(5, TimeUnit.SECONDS));
+                assertEquals(new InstanceCapacityProbeTest.Stages(work, work, work), slots.snapshot());
+                assertNull(slots.tryAdmit());
+                long start = allocation.getCurrentThreadAllocatedBytes();
+                var replacement = prepareReplacement.get();
+                preparedDuringRecovery = allocation.getCurrentThreadAllocatedBytes() - start;
+                java.lang.ref.Reference.reachabilityFence(replacement);
+            } finally { resume.countDown(); }
+            for (var future : pending) {
+                var result = future.get(5, TimeUnit.SECONDS);
+                result.permit().workDone();
+                assertTrue(completed.offer(result));
+            }
+        }
+        for (int count = work; count < values; ) {
             var active = new java.util.ArrayList<Ready>();
             for (int j = 0; j < work && count < values; j++, count++) {
                 var permit = slots.tryAdmit();
@@ -227,6 +296,8 @@ public class RoleLayoutProbeTest {
         long subtotal = 2L * transport.maxFrameBytes() + work * 393234L + values * 5408L + delivery * 4L;
         System.out.printf("G3 configured role=%s W=%d V=%d delivery=%d generations=2 preparation=1 subtotal=%d%n",
                 role, work, values, delivery, subtotal);
+        System.out.printf("G3 parallel role=%s concurrent=%d allocationAtBarrier=%d allocationTotal=%d preparationAllocated=%d%n",
+                role, work, allocatedAtBarrier.get(), allocatedTotal.get(), preparedDuringRecovery);
     }
 
     private static void verifyFrameBudget(byte[] bytes, String role) throws Exception {
