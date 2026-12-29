@@ -108,14 +108,41 @@ public final class ProtocolAssembly {
     public DecodedRequest readArguments(PreparedService service, byte[] bytes, int offset, int length,
                                         BooleanSupplier stop) throws CodecFailure {
         own(service);
+        return openRequest(bytes, offset, length).readArguments(service, stop);
+    }
+
+    /** 先读取有界路由，选择本地服务后才能按其声明恢复参数。 */
+    public InboundRequest openRequest(byte[] bytes, int offset, int length) {
         var header = complete(bytes, offset, length, REQUEST, ARGUMENTS);
         var route = wire.readRoute(bytes, offset + HEADER_BYTES, header.routeLength());
-        if (!service.catalog.identity().equals(route.service())) throw new ProtocolException(SERVICE_NOT_FOUND);
-        var method = service.catalog.find(route.method()).orElseThrow(() -> new ProtocolException(METHOD_NOT_FOUND));
-        ready(service, method);
-        var arguments = codec.readArguments(service.methods, method, bytes, offset + HEADER_BYTES + header.routeLength(),
-                header.bodyLength(), header.bodyLength(), stop);
-        return new DecodedRequest(header, method, arguments);
+        return new InboundRequest(header, route, bytes, offset + HEADER_BYTES + header.routeLength());
+    }
+
+    /** 只在本次完整帧借用期间有效。调用方不能在解析后修改或归还底层字节。 */
+    public final class InboundRequest {
+        private final FrameHeader header;
+        private final RequestRoute route;
+        private final byte[] bytes;
+        private final int bodyOffset;
+
+        private InboundRequest(FrameHeader header, RequestRoute route, byte[] bytes, int bodyOffset) {
+            this.header = header;
+            this.route = route;
+            this.bytes = bytes;
+            this.bodyOffset = bodyOffset;
+        }
+
+        public RequestRoute route() { return route; }
+
+        public DecodedRequest readArguments(PreparedService service, BooleanSupplier stop) throws CodecFailure {
+            own(service);
+            if (!service.catalog.identity().equals(route.service())) throw new ProtocolException(SERVICE_NOT_FOUND);
+            var method = service.catalog.find(route.method()).orElseThrow(() -> new ProtocolException(METHOD_NOT_FOUND));
+            ready(service, method);
+            var arguments = codec.readArguments(service.methods, method, bytes, bodyOffset,
+                    header.bodyLength(), header.bodyLength(), stop);
+            return new DecodedRequest(header, method, arguments);
+        }
     }
 
     /** 调用方须先核对本地连接/尝试匹配，再恢复对应方法声明。 */

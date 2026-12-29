@@ -17,12 +17,16 @@ READY 127.0.0.1:53255
 84 / 2 = 42
 ```
 
-再次执行默认复用构建产物。修改源码或依赖后加 `-Rebuild`。可传入任意两个 32 位整数体验 Java 整数除法，除数为零时消费者输出 `RPC failed: REMOTE_BUSINESS` 并以状态码 1 退出。
+再次执行默认复用构建产物。更新源码或依赖后加 `-Rebuild`。同一个提供者同时装配 `Calculator` 和 `GreetingService`，每次启动可任选下列调用之一。原来的整数除法命令仍可使用。
 
 ```powershell
 .\span-rpc-examples\run-direct.ps1 -Dividend 99 -Divisor 3
+.\span-rpc-examples\run-direct.ps1 -Operation add -Left 7 -Right 12
+.\span-rpc-examples\run-direct.ps1 -Operation greet -Name SpanRPC
 .\span-rpc-examples\run-direct.ps1 -Dividend 84 -Divisor 0
 ```
+
+前三次分别输出 `99 / 3 = 33`、`7 + 12 = 19`、`Hello, SpanRPC!`。除数为零时消费者输出 `RPC failed: REMOTE_BUSINESS`，以状态码 1 退出。
 
 <details>
 <summary>分别启动提供者和消费者</summary>
@@ -39,7 +43,7 @@ mvn -B -ntp clean verify org.apache.maven.plugins:maven-dependency-plugin:3.8.1:
 java "-Djdk.net.unixdomain.tmpdir=$PWD" -cp "span-rpc-examples/target/classes;span-rpc-examples/target/dependency/*" edu.swu.fcj.spanrpc.examples.direct.DirectProvider 19090
 ```
 
-在 60 秒内从第二个终端的仓库根目录发起调用。参数依次为端口、被除数、除数。端口被占用时可为两端指定相同的其他端口。
+在 60 秒内从第二个终端的仓库根目录发起调用。下例参数依次为端口、被除数、除数。也可将 `19090 84 2` 换成 `19090 add 7 12` 或 `19090 greet SpanRPC`。每次调用前重新启动提供者。端口被占用时可为两端指定相同的其他端口。
 
 ```powershell
 java "-Djdk.net.unixdomain.tmpdir=$PWD" -cp "span-rpc-examples/target/classes;span-rpc-examples/target/dependency/*" edu.swu.fcj.spanrpc.examples.direct.DirectConsumer 19090 84 2
@@ -47,7 +51,7 @@ java "-Djdk.net.unixdomain.tmpdir=$PWD" -cp "span-rpc-examples/target/classes;sp
 
 </details>
 
-[DEMO-01](docs/04-development/tasks/DEMO-01-双进程直连示例.md) 只在可信本机环境演示一个固定接口的同步调用。示例复用了真实方法目录、JSON 编解码、协议帧和 Netty 收发，尚未提供通用代理、并发连接复用和生产级关闭保证。
+[DEMO-02 通用服务端分派](docs/04-development/tasks/DEMO-02-通用服务端方法分派.md) 在 [DEMO-01](docs/04-development/tasks/DEMO-01-双进程直连示例.md) 的双进程直连上支持多个服务。示例仅用于可信本机环境，每条连接处理一次同步调用，消费者仍显式选择接口方法。尚未提供通用代理、并发连接复用和生产级关闭保证。
 
 ## 当前阶段
 
@@ -59,6 +63,7 @@ java "-Djdk.net.unixdomain.tmpdir=$PWD" -cp "span-rpc-examples/target/classes;sp
 - `TypeShape` 和 `InterfaceTypeResolver` 在服务接口的继承上下文中解析泛型声明，保留未绑定变量及通配符。
 - `MethodCatalog` 和 `ServiceMethod` 按真实擦除签名建立不可变目录，保留同键声明视图。经验证的桥接方法只用于本地映射。
 - `ServiceDefinition` 和 `BoundMethod` 为提供者准备可信接口方法的访问权限和目标绑定，准备期间不调用业务方法。
+- [`ServiceDispatcher`](docs/03-design/10-服务端分派与执行设计.md) 按服务身份和声明签名定位绑定，恢复参数后调用接口方法，区分正常值、空引用、void 和受控错误。新增服务只需在提供者装配时加入对应的 `ServiceDefinition`，无需改动分派器。
 
 目录与绑定仅在本地生效。[Java 21 反射实验](docs/05-testing/experiments/service-model/method-catalog-reflection/README.md)及目录测试覆盖了继承、泛型和桥接行为。[序列化总体路线](docs/03-design/06A-序列化总体技术路线评审.md)已确认，优先采用 Jackson Core。[V2-05 综合实施合同与准入评审](docs/03-design/06H-序列化实施合同与准入评审.md)已获确认，[D2-SER-01～04](docs/04-development/tasks/D2-SER-序列化实施任务组.md#51-实施与验收记录) 已完成生产局部验收，包含可信方法计划、固定 Jackson Core 的六向 JSON 编解码、受限载体、错误体及组件替换装配。D1-03/04/05 错误、配置、时间及生命周期基础已就绪。D2-NET-01～03 已局部验收，覆盖固定帧与路由、真实 NIO 组帧及有限发送接管。后续按门槛验证角色共享合同。[D2-NET-03 验收](docs/04-development/tasks/D2-NET-网络与协议实施任务组.md#41-实施与验收)
 

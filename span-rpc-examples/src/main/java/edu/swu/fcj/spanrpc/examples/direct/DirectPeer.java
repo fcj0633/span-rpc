@@ -3,8 +3,6 @@ package edu.swu.fcj.spanrpc.examples.direct;
 import edu.swu.fcj.spanrpc.codec.ByteCapacity;
 import edu.swu.fcj.spanrpc.codec.CodecAssembly;
 import edu.swu.fcj.spanrpc.config.TransportConfig;
-import edu.swu.fcj.spanrpc.model.MethodCatalog;
-import edu.swu.fcj.spanrpc.model.ServiceMethod;
 import edu.swu.fcj.spanrpc.protocol.OutboundFrame;
 import edu.swu.fcj.spanrpc.protocol.ProtocolAssembly;
 import edu.swu.fcj.spanrpc.protocol.WireProtocol;
@@ -39,13 +37,9 @@ final class DirectPeer implements AutoCloseable {
     private final CompletableFuture<Incoming> inbox = new CompletableFuture<>();
     private final NioEndpoint endpoint;
     final ProtocolAssembly protocol;
-    final ProtocolAssembly.PreparedService service;
-    final ServiceMethod divide;
 
-    DirectPeer(boolean provider, MethodCatalog catalog, CodecAssembly codec) throws NoSuchMethodException {
+    DirectPeer(boolean provider, CodecAssembly codec) {
         protocol = new ProtocolAssembly(TRANSPORT, codec);
-        service = protocol.prepare(catalog);
-        divide = catalog.resolveLocal(Calculator.class.getMethod("divide", int.class, int.class)).orElseThrow();
         endpoint = NioEndpoint.open(TRANSPORT, provider, 1, 1, 1, capacity, (channel, frame) -> {
             var header = frame.header();
             if (header.kind() != (provider ? WireProtocol.REQUEST : WireProtocol.RESPONSE)) return false;

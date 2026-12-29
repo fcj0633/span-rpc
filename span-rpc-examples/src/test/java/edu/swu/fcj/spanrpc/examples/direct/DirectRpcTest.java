@@ -22,6 +22,16 @@ class DirectRpcTest {
     }
 
     @Test
+    void invokesAnotherMethodOnTheSameInterface() throws Exception {
+        withProvider(port -> assertEquals(19, assertDoesNotThrow(() -> DirectConsumer.add(port, 7, 12))));
+    }
+
+    @Test
+    void routesAStringCallToAnotherInterface() throws Exception {
+        withProvider(port -> assertEquals("Hello, 小明!", assertDoesNotThrow(() -> DirectConsumer.greet(port, "小明"))));
+    }
+
+    @Test
     void reportsRemoteBusinessFailureWithoutSendingTheArithmeticException() throws Exception {
         withProvider(port -> {
             var error = assertThrows(RpcException.class, () -> DirectConsumer.divide(port, 84, 0));

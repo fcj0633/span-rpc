@@ -1,7 +1,9 @@
 param(
-    [int]$Dividend = 84,
-    [int]$Divisor = 2,
-    [switch]$Rebuild
+    [Alias('Left')][int]$Dividend = 84,
+    [Alias('Right')][int]$Divisor = 2,
+    [switch]$Rebuild,
+    [ValidateSet('divide', 'add', 'greet')][string]$Operation = 'divide',
+    [string]$Name = 'SpanRPC'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -12,7 +14,7 @@ try {
     $target = 'span-rpc-examples/target'
     $socketOption = "-Djdk.net.unixdomain.tmpdir=$root"
     if ($Rebuild -or !(Test-Path "$target/dependency/span-rpc-core-*.jar") -or
-            !(Test-Path "$target/classes/edu/swu/fcj/spanrpc/examples/direct/DirectProvider.class")) {
+            !(Test-Path "$target/classes/edu/swu/fcj/spanrpc/examples/direct/GreetingService.class")) {
         mvn -B -ntp clean verify org.apache.maven.plugins:maven-dependency-plugin:3.8.1:copy-dependencies "-DincludeScope=runtime" $socketOption
         if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
     }
@@ -33,7 +35,12 @@ try {
     }
     $port = $Matches[1]
     Write-Output $ready.Result
-    java $socketOption -cp $cp "$package.DirectConsumer" $port $Dividend $Divisor
+    $callArguments = switch ($Operation) {
+        'greet' { 'greet', $Name }
+        'add' { 'add', $Dividend, $Divisor }
+        'divide' { $Dividend, $Divisor }
+    }
+    java $socketOption -cp $cp "$package.DirectConsumer" $port @callArguments
     $consumerExit = $LASTEXITCODE
     if (!$provider.WaitForExit(10000) -or $provider.ExitCode -ne 0) { throw 'Provider did not exit cleanly' }
     exit $consumerExit
