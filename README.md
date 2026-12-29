@@ -51,7 +51,18 @@ java "-Djdk.net.unixdomain.tmpdir=$PWD" -cp "span-rpc-examples/target/classes;sp
 
 </details>
 
-[DEMO-02 通用服务端分派](docs/04-development/tasks/DEMO-02-通用服务端方法分派.md) 在 [DEMO-01](docs/04-development/tasks/DEMO-01-双进程直连示例.md) 的双进程直连上支持多个服务。示例仅用于可信本机环境，每条连接处理一次同步调用，消费者仍显式选择接口方法。尚未提供通用代理、并发连接复用和生产级关闭保证。
+客户端通过 `DirectClient.refer` 取得类型化的服务代理，然后直接调用接口方法。例如，提供者启动后可执行下列 Java 代码。示例用于可信本机环境，服务端每次启动处理一次请求。
+
+```java
+var config = ClientConfig.create(RegistryMode.DIRECT, null, null, null, null);
+try (var client = new DirectClient(config)) {
+    var target = IpEndpoint.ofLiteral("127.0.0.1", 19090);
+    Calculator calculator = client.refer(Calculator.class, target);
+    System.out.println(calculator.divide(84, 2));
+}
+```
+
+代理准备在本地完成，业务方法调用时建立短连接。构建和运行记录见 [DEMO-03 通用客户端动态代理](docs/04-development/tasks/DEMO-03-通用客户端动态代理.md)。
 
 ## 当前阶段
 

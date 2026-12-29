@@ -14,11 +14,14 @@ public final class DirectProvider {
     public static void main(String[] args) throws Exception {
         int port = args.length == 0 ? DirectPeer.DEFAULT_PORT : Integer.parseInt(args[0]);
         GreetingService greeting = name -> "Hello, " + name + "!";
+        serve(port, ServiceDefinition.prepare(Calculator.class, new CalculatorImpl()),
+                ServiceDefinition.prepare(GreetingService.class, greeting));
+    }
+
+    static void serve(int port, ServiceDefinition... definitions) throws Exception {
         try (var codec = CodecAssembly.openDefault(SerializationConfig.defaults());
-             var peer = new DirectPeer(true, codec)) {
-            var dispatcher = new ServiceDispatcher(peer.protocol,
-                    ServiceDefinition.prepare(Calculator.class, new CalculatorImpl()),
-                    ServiceDefinition.prepare(GreetingService.class, greeting));
+             var peer = new DirectPeer(codec)) {
+            var dispatcher = new ServiceDispatcher(peer.protocol, definitions);
             int boundPort = peer.listen(port);
             System.out.println("READY 127.0.0.1:" + boundPort);
             var request = peer.receive(Deadline.afterMillis(NanoClock.SYSTEM, 60_000));

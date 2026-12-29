@@ -1,0 +1,210 @@
+package edu.swu.fcj.spanrpc.client;
+
+import edu.swu.fcj.spanrpc.codec.CodecAssembly;
+import edu.swu.fcj.spanrpc.codec.CodecFailure;
+import edu.swu.fcj.spanrpc.codec.PlanEntry;
+import edu.swu.fcj.spanrpc.config.CallOverrides;
+import edu.swu.fcj.spanrpc.config.ClientConfig;
+import edu.swu.fcj.spanrpc.config.IpEndpoint;
+import edu.swu.fcj.spanrpc.config.PreparedReference;
+import edu.swu.fcj.spanrpc.config.ReferenceConfig;
+import edu.swu.fcj.spanrpc.config.RegistryMode;
+import edu.swu.fcj.spanrpc.error.ExecutionEvidence;
+import edu.swu.fcj.spanrpc.error.ExecutionSummary;
+import edu.swu.fcj.spanrpc.error.Failure;
+import edu.swu.fcj.spanrpc.error.FailureStage;
+import edu.swu.fcj.spanrpc.error.RemoteErrorCode;
+import edu.swu.fcj.spanrpc.error.RpcErrorCode;
+import edu.swu.fcj.spanrpc.error.RpcException;
+import edu.swu.fcj.spanrpc.model.ServiceMethod;
+import edu.swu.fcj.spanrpc.protocol.ProtocolAssembly;
+import edu.swu.fcj.spanrpc.protocol.ProtocolException;
+import edu.swu.fcj.spanrpc.protocol.WireProtocol;
+import edu.swu.fcj.spanrpc.time.Deadline;
+import edu.swu.fcj.spanrpc.time.NanoClock;
+import edu.swu.fcj.spanrpc.transport.FrameLease;
+
+import java.io.IOException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+import java.net.InetSocketAddress;
+import java.util.Objects;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeoutException;
+
+/** 固定地址的同步客户端，每次业务调用独占一条连接。 */
+public final class DirectClient implements AutoCloseable {
+    private static final Object[] NO_ARGUMENTS = {};
+
+    private final ClientConfig config;
+    private final CodecAssembly codec;
+    private final ProtocolAssembly protocol;
+    private boolean calling;
+    private boolean closed;
+
+    public DirectClient(ClientConfig config) {
+        this.config = Objects.requireNonNull(config);
+        if (config.mode() != RegistryMode.DIRECT) throw new IllegalArgumentException("Expected DIRECT configuration");
+        codec = CodecAssembly.openDefault(config.serialization());
+        protocol = new ProtocolAssembly(config.transport(), codec);
+    }
+
+    public <T> T refer(Class<T> service, IpEndpoint target) {
+        return refer(service, target, null);
+    }
+
+    public <T> T refer(Class<T> service, IpEndpoint target, CallOverrides overrides) {
+        checkOpen();
+        var reference = config.prepareReference(new ReferenceConfig(service, target, overrides));
+        var plan = protocol.prepare(reference.catalog());
+        return service.cast(Proxy.newProxyInstance(service.getClassLoader(), new Class<?>[]{service},
+                (proxy, method, arguments) -> invoke(proxy, method, arguments, reference, plan)));
+    }
+
+    private Object invoke(Object proxy, Method method, Object[] arguments, PreparedReference reference,
+                          ProtocolAssembly.PreparedService plan) {
+        if (method.getDeclaringClass() == Object.class) {
+            return switch (method.getName()) {
+                case "equals" -> proxy == arguments[0];
+                case "hashCode" -> System.identityHashCode(proxy);
+                case "toString" -> "SpanRPC proxy[" + reference.identity().interfaceName()
+                        + ", " + reference.directTarget() + "]";
+                default -> throw new AssertionError(method);
+            };
+        }
+        var deadline = Deadline.afterMillis(NanoClock.SYSTEM, reference.policy().timeoutMillis());
+        var targetMethod = reference.catalog().resolveLocal(method).orElse(null);
+        if (targetMethod == null || !(plan.entries().get(targetMethod) instanceof PlanEntry.Ready)) {
+            throw local(RpcErrorCode.METHOD_NOT_FOUND, FailureStage.REFERENCE, ExecutionSummary.empty());
+        }
+        beginCall();
+        DirectExchange exchange = null;
+        FailureStage stage = FailureStage.REQUEST_ENCODE;
+        boolean attempted = false;
+        try {
+            checkProgress(deadline);
+            exchange = new DirectExchange(config.transport());
+            try (var connection = exchange;
+                 var request = protocol.writeArguments(plan, targetMethod, DirectExchange.REQUEST_ID,
+                         arguments == null ? NO_ARGUMENTS : arguments, connection::reserve, deadline::expired)) {
+                checkProgress(deadline);
+                stage = FailureStage.CONNECT;
+                var endpoint = reference.directTarget();
+                attempted = true;
+                connection.connect(new InetSocketAddress(endpoint.address(), endpoint.port()),
+                        config.connectTimeoutMillis(), deadline);
+                checkProgress(deadline);
+                stage = FailureStage.SEND;
+                connection.send(request, deadline);
+                stage = FailureStage.RESPONSE_DECODE;
+                try (var response = connection.receive(deadline)) {
+                    checkProgress(deadline);
+                    Object value = decode(plan, targetMethod, response, deadline);
+                    checkProgress(deadline);
+                    stage = FailureStage.LIFECYCLE;
+                    return value;
+                }
+            }
+        } catch (InterruptedException failure) {
+            Thread.currentThread().interrupt();
+            throw local(RpcErrorCode.INTERRUPTED, FailureStage.CALL_CONTROL, evidence(attempted, exchange));
+        } catch (TimeoutException failure) {
+            throw timeout(attempted, exchange);
+        } catch (CodecFailure failure) {
+            if (deadline.expired()) throw timeout(attempted, exchange);
+            var code = switch (failure.reason()) {
+                case RESOURCE -> RpcErrorCode.CLIENT_RESOURCE;
+                case INTERNAL -> RpcErrorCode.INTERNAL;
+                default -> RpcErrorCode.CONVERSION;
+            };
+            throw local(code, stage, evidence(attempted, exchange));
+        } catch (ProtocolException failure) {
+            throw local(RpcErrorCode.PROTOCOL, stage, evidence(attempted, exchange));
+        } catch (ExecutionException failure) {
+            if (deadline.expired()) throw timeout(attempted, exchange);
+            var code = failure.getCause() instanceof ProtocolException ? RpcErrorCode.PROTOCOL : transportCode(stage);
+            throw local(code, stage, evidence(attempted, exchange));
+        } catch (IOException | IllegalStateException | RejectedExecutionException failure) {
+            if (deadline.expired() && stage != FailureStage.LIFECYCLE) throw timeout(attempted, exchange);
+            throw local(transportCode(stage), stage, evidence(attempted, exchange));
+        } finally {
+            endCall(exchange != null && !exchange.released());
+        }
+    }
+
+    private Object decode(ProtocolAssembly.PreparedService plan, ServiceMethod method,
+                          FrameLease response, Deadline deadline)
+            throws CodecFailure, TimeoutException, InterruptedException {
+        byte[] bytes = response.borrowBytes();
+        if (response.header().status() == WireProtocol.ERROR) {
+            var error = protocol.readError(bytes, 0, bytes.length, deadline::expired);
+            checkProgress(deadline);
+            var mapped = RemoteErrorCode.map(error);
+            throw new RpcException(mapped.failure(), ExecutionSummary.empty().append(mapped.evidence()));
+        }
+        if (method.canonicalView().descriptor().returnType() == void.class) {
+            protocol.readVoid(plan, method, bytes, 0, bytes.length);
+            return null;
+        }
+        return protocol.readValue(plan, method, bytes, 0, bytes.length, deadline::expired);
+    }
+
+    private synchronized void checkOpen() {
+        if (closed) throw local(RpcErrorCode.CLOSING, FailureStage.LIFECYCLE, ExecutionSummary.empty());
+    }
+
+    private synchronized void beginCall() {
+        checkOpen();
+        if (calling) throw local(RpcErrorCode.CLIENT_RESOURCE, FailureStage.CLIENT_ADMISSION, ExecutionSummary.empty());
+        calling = true;
+    }
+
+    private void endCall(boolean incompleteCleanup) {
+        boolean release;
+        synchronized (this) {
+            calling = false;
+            closed |= incompleteCleanup;
+            release = closed;
+        }
+        if (release) codec.close();
+    }
+
+    @Override public void close() {
+        boolean release;
+        synchronized (this) {
+            if (closed) return;
+            closed = true;
+            release = !calling;
+        }
+        if (release) codec.close();
+    }
+
+    private static void checkProgress(Deadline deadline) throws TimeoutException, InterruptedException {
+        if (deadline.expired()) throw new TimeoutException();
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+    }
+
+    private static RpcErrorCode transportCode(FailureStage stage) {
+        return switch (stage) {
+            case CONNECT -> RpcErrorCode.CONNECTION;
+            case SEND -> RpcErrorCode.SEND;
+            case RESPONSE_DECODE -> RpcErrorCode.COMMUNICATION;
+            default -> RpcErrorCode.INTERNAL;
+        };
+    }
+
+    private static ExecutionSummary evidence(boolean attempted, DirectExchange exchange) {
+        var summary = ExecutionSummary.empty();
+        if (!attempted) return summary;
+        return summary.append(exchange.submitted() ? ExecutionEvidence.UNKNOWN : ExecutionEvidence.NOT_EXECUTED);
+    }
+
+    private static RpcException timeout(boolean attempted, DirectExchange exchange) {
+        return local(RpcErrorCode.TIMEOUT, FailureStage.CALL_CONTROL, evidence(attempted, exchange));
+    }
+
+    private static RpcException local(RpcErrorCode code, FailureStage stage, ExecutionSummary summary) {
+        return new RpcException(Failure.local(code, stage), summary);
+    }
+}

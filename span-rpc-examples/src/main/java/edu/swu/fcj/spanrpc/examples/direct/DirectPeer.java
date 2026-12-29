@@ -25,8 +25,7 @@ import java.util.concurrent.TimeUnit;
 /** 仅供示例使用。一个进程只处理一条连接上的一次调用，不复用请求号。 */
 final class DirectPeer implements AutoCloseable {
     static final int DEFAULT_PORT = 19090;
-    static final long REQUEST_ID = 1;
-    private static final TransportConfig TRANSPORT = new TransportConfig(16 * 1024, 5000);
+    static final TransportConfig TRANSPORT = new TransportConfig(16 * 1024, 5000);
     private static final int BYTE_LIMIT = 128 * 1024;
 
     record Incoming(Channel channel, FrameLease frame) {}
@@ -38,17 +37,11 @@ final class DirectPeer implements AutoCloseable {
     private final NioEndpoint endpoint;
     final ProtocolAssembly protocol;
 
-    DirectPeer(boolean provider, CodecAssembly codec) {
+    DirectPeer(CodecAssembly codec) {
         protocol = new ProtocolAssembly(TRANSPORT, codec);
-        endpoint = NioEndpoint.open(TRANSPORT, provider, 1, 1, 1, capacity, (channel, frame) -> {
+        endpoint = NioEndpoint.open(TRANSPORT, true, 1, 1, 1, capacity, (channel, frame) -> {
             var header = frame.header();
-            if (header.kind() != (provider ? WireProtocol.REQUEST : WireProtocol.RESPONSE)) return false;
-            // 只有已知的请求编码才有可安全返回的错误格式。
-            if (provider && header.encoding() != WireProtocol.JSON) return false;
-            if (!provider && header.requestId() != REQUEST_ID) {
-                frame.close();
-                return true;
-            }
+            if (header.kind() != WireProtocol.REQUEST || header.encoding() != WireProtocol.JSON) return false;
             // 只交接帧。读写业务值、等待和执行用户代码都在 main 线程。
             return inbox.complete(new Incoming(channel, frame));
         });
@@ -58,15 +51,6 @@ final class DirectPeer implements AutoCloseable {
         var bind = endpoint.listen(new InetSocketAddress("127.0.0.1", port));
         bind.get(5, TimeUnit.SECONDS);
         return ((InetSocketAddress) bind.channel().localAddress()).getPort();
-    }
-
-    Channel connect(int port, Deadline deadline) throws Exception {
-        var connect = endpoint.connect(new InetSocketAddress("127.0.0.1", port), 3000);
-        connect.get(deadline.remainingNanos(), TimeUnit.NANOSECONDS);
-        var channel = connect.channel();
-        channel.closeFuture().addListener(done ->
-                inbox.completeExceptionally(new EOFException("Connection closed before the response")));
-        return channel;
     }
 
     Incoming receive(Deadline deadline) throws Exception {
