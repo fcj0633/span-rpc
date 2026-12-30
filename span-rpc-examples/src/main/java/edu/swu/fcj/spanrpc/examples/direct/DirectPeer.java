@@ -15,14 +15,14 @@ import edu.swu.fcj.spanrpc.transport.WriteAdmission;
 import io.netty.channel.Channel;
 import io.netty.channel.socket.nio.NioSocketChannel;
 
-import java.io.EOFException;
 import java.io.IOException;
 import java.net.InetSocketAddress;
-import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
-/** 仅供示例使用。一个进程只处理一条连接上的一次调用，不复用请求号。 */
+/** 示例提供者的网络入口。完整帧交给业务线程处理。 */
 final class DirectPeer implements AutoCloseable {
     static final int DEFAULT_PORT = 19090;
     static final TransportConfig TRANSPORT = new TransportConfig(16 * 1024, 5000);
@@ -33,18 +33,22 @@ final class DirectPeer implements AutoCloseable {
     private final Semaphore bytes = new Semaphore(BYTE_LIMIT);
     final ByteCapacity capacity = size -> bytes.tryAcquire(size) ? () -> bytes.release(size) : null;
     private final WriteAdmission writes = new WriteAdmission(1, capacity);
-    private final CompletableFuture<Incoming> inbox = new CompletableFuture<>();
+    private final ArrayBlockingQueue<Incoming> inbox = new ArrayBlockingQueue<>(1);
     private final NioEndpoint endpoint;
     final ProtocolAssembly protocol;
+    private boolean closing;
+    private Channel replyChannel;
+    private TxMailbox mailbox;
 
     DirectPeer(CodecAssembly codec) {
         protocol = new ProtocolAssembly(TRANSPORT, codec);
-        endpoint = NioEndpoint.open(TRANSPORT, true, 1, 1, 1, capacity, (channel, frame) -> {
-            var header = frame.header();
-            if (header.kind() != WireProtocol.REQUEST || header.encoding() != WireProtocol.JSON) return false;
-            // 只交接帧。读写业务值、等待和执行用户代码都在 main 线程。
-            return inbox.complete(new Incoming(channel, frame));
-        });
+        endpoint = NioEndpoint.open(TRANSPORT, true, 1, 1, 1, capacity, this::accept);
+    }
+
+    private synchronized boolean accept(Channel channel, FrameLease frame) {
+        var header = frame.header();
+        return !closing && header.kind() == WireProtocol.REQUEST && header.encoding() == WireProtocol.JSON
+                && inbox.offer(new Incoming(channel, frame));
     }
 
     int listen(int port) throws Exception {
@@ -54,13 +58,19 @@ final class DirectPeer implements AutoCloseable {
     }
 
     Incoming receive(Deadline deadline) throws Exception {
-        return inbox.get(deadline.remainingNanos(), TimeUnit.NANOSECONDS);
+        var request = inbox.poll(deadline.remainingNanos(), TimeUnit.NANOSECONDS);
+        if (request == null) throw new TimeoutException("Timed out waiting for a request");
+        return request;
     }
 
     void send(Channel channel, OutboundFrame frame, Deadline deadline) throws Exception {
         try (frame) {
-            var mailbox = channel.eventLoop().submit(() -> TxMailbox.attach((NioSocketChannel) channel, 1, writes))
-                    .get(deadline.remainingNanos(), TimeUnit.NANOSECONDS);
+            if (mailbox == null) {
+                mailbox = channel.eventLoop().submit(() -> TxMailbox.attach((NioSocketChannel) channel, 1, writes))
+                        .get(deadline.remainingNanos(), TimeUnit.NANOSECONDS);
+                replyChannel = channel;
+            }
+            if (channel != replyChannel) throw new IOException("Unexpected request connection");
             try (PreparedWrite write = mailbox.prepare(frame, deadline::expired)) {
                 if (write == null) throw new IOException("Write preparation refused");
                 var admission = mailbox.tryAdmit(write, deadline);
@@ -72,10 +82,13 @@ final class DirectPeer implements AutoCloseable {
 
     @Override
     public void close() throws Exception {
-        // 停止接纳后，未被主线程取走的帧也必须归还。FrameLease.close 可重复调用。
-        inbox.completeExceptionally(new EOFException("Endpoint stopped"));
+        Incoming remaining;
+        synchronized (this) {
+            closing = true;
+            remaining = inbox.poll();
+        }
         try {
-            if (!inbox.isCompletedExceptionally()) inbox.join().frame().close();
+            if (remaining != null) remaining.frame().close();
         } finally {
             endpoint.close();
         }

@@ -2,7 +2,7 @@ param(
     [Alias('Left')][int]$Dividend = 84,
     [Alias('Right')][int]$Divisor = 2,
     [switch]$Rebuild,
-    [ValidateSet('divide', 'add', 'greet')][string]$Operation = 'divide',
+    [ValidateSet('divide', 'add', 'greet', 'sequence')][string]$Operation = 'divide',
     [string]$Name = 'SpanRPC'
 )
 
@@ -24,7 +24,8 @@ try {
     $start = [System.Diagnostics.ProcessStartInfo]::new()
     $start.FileName = 'java'
     $start.WorkingDirectory = $root
-    $start.Arguments = "`"$socketOption`" -cp `"$cp`" $package.DirectProvider 0"
+    $requestCount = if ($Operation -eq 'sequence') { 3 } else { 1 }
+    $start.Arguments = "`"$socketOption`" -cp `"$cp`" $package.DirectProvider 0 $requestCount"
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
     $start.RedirectStandardOutput = $true
@@ -35,11 +36,12 @@ try {
     }
     $port = $Matches[1]
     Write-Output $ready.Result
-    $callArguments = switch ($Operation) {
+    $callArguments = @(switch ($Operation) {
+        'sequence' { 'sequence' }
         'greet' { 'greet', $Name }
         'add' { 'add', $Dividend, $Divisor }
         'divide' { $Dividend, $Divisor }
-    }
+    })
     java $socketOption -cp $cp "$package.DirectConsumer" $port @callArguments
     $consumerExit = $LASTEXITCODE
     if (!$provider.WaitForExit(10000) -or $provider.ExitCode -ne 0) { throw 'Provider did not exit cleanly' }

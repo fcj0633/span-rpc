@@ -7,13 +7,19 @@ import edu.swu.fcj.spanrpc.config.IpEndpoint;
 import edu.swu.fcj.spanrpc.config.RegistryMode;
 import edu.swu.fcj.spanrpc.error.RpcException;
 
-/** 通过类型化的服务接口执行一次示例调用。 */
+/** 通过类型化的服务接口执行示例调用。 */
 public final class DirectConsumer {
     public static void main(String[] args) {
         int port = args.length == 0 ? DirectPeer.DEFAULT_PORT : Integer.parseInt(args[0]);
         var endpoint = IpEndpoint.ofLiteral("127.0.0.1", port);
         try (var client = openClient()) {
-            if (args.length > 1 && args[1].equals("greet")) {
+            if (args.length > 1 && args[1].equals("sequence")) {
+                Calculator calculator = client.refer(Calculator.class, endpoint);
+                GreetingService greeting = client.refer(GreetingService.class, endpoint);
+                System.out.println("84 / 2 = " + calculator.divide(84, 2));
+                System.out.println("7 + 12 = " + calculator.add(7, 12));
+                System.out.println(greeting.greet("SpanRPC"));
+            } else if (args.length > 1 && args[1].equals("greet")) {
                 String name = args.length > 2 ? args[2] : "SpanRPC";
                 GreetingService service = client.refer(GreetingService.class, endpoint);
                 System.out.println(service.greet(name));

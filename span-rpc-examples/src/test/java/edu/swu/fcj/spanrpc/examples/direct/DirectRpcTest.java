@@ -5,21 +5,95 @@ import edu.swu.fcj.spanrpc.error.ExecutionSummary;
 import edu.swu.fcj.spanrpc.error.FailureOrigin;
 import edu.swu.fcj.spanrpc.error.RpcErrorCode;
 import edu.swu.fcj.spanrpc.error.RpcException;
+import edu.swu.fcj.spanrpc.protocol.FrameHeader;
+import edu.swu.fcj.spanrpc.protocol.WireProtocol;
 import edu.swu.fcj.spanrpc.server.ServiceDefinition;
 import org.junit.jupiter.api.Test;
 
-import java.nio.file.Path;
+import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
 import java.util.function.IntConsumer;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class DirectRpcTest {
+    @Test
+    void reusesOneConnectionAcrossInterfacesAndARemoteBusinessError() throws Exception {
+        withProvider(DirectProvider.class, 4, port -> {
+            try (var client = DirectConsumer.openClient()) {
+                var calculator = client.refer(Calculator.class, endpoint(port));
+                var greeting = client.refer(GreetingService.class, endpoint(port));
+                assertEquals(42, calculator.divide(84, 2));
+                assertEquals(RpcErrorCode.REMOTE_BUSINESS,
+                        assertThrows(RpcException.class, () -> calculator.divide(84, 0)).code());
+                assertEquals("Hello, SpanRPC!", greeting.greet("SpanRPC"));
+                assertEquals(19, calculator.add(7, 12));
+            }
+        });
+    }
+
+    @Test
+    void discardsTheOldReplyAndReconnectsAfterTheFailedCall() throws Exception {
+        try (var listener = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"));
+             var client = DirectConsumer.openClient()) {
+            listener.setSoTimeout(5000);
+            var server = CompletableFuture.runAsync(() -> {
+                try {
+                    try (var first = listener.accept()) {
+                        first.setSoTimeout(5000);
+                        assertEquals(1, requestId(first));
+                        reply(first, 1, "42");
+                        assertEquals(2, requestId(first));
+                        reply(first, 1, "99");
+                    }
+                    try (var replacement = listener.accept()) {
+                        replacement.setSoTimeout(5000);
+                        assertEquals(1, requestId(replacement));
+                        reply(replacement, 1, "9");
+                    }
+                } catch (IOException failure) {
+                    throw new CompletionException(failure);
+                }
+            });
+            var calculator = client.refer(Calculator.class, endpoint(listener.getLocalPort()));
+            assertEquals(42, calculator.divide(84, 2));
+            var failed = assertThrows(RpcException.class, () -> calculator.add(7, 12));
+            assertEquals(RpcErrorCode.COMMUNICATION, failed.code());
+            assertEquals(new ExecutionSummary(1, false, true), failed.executionSummary().orElseThrow());
+            assertEquals(9, calculator.add(4, 5));
+            server.get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    private static long requestId(Socket socket) throws IOException {
+        var input = socket.getInputStream();
+        var wire = new WireProtocol(DirectPeer.TRANSPORT);
+        var header = wire.readHeader(ByteBuffer.wrap(input.readNBytes(WireProtocol.HEADER_BYTES)));
+        assertEquals(WireProtocol.REQUEST, header.kind());
+        input.skipNBytes(header.routeLength() + header.bodyLength());
+        return header.requestId();
+    }
+
+    private static void reply(Socket socket, long id, String value) throws IOException {
+        var body = value.getBytes(StandardCharsets.UTF_8);
+        var wire = new WireProtocol(DirectPeer.TRANSPORT);
+        var buffer = ByteBuffer.allocate(WireProtocol.HEADER_BYTES + body.length);
+        wire.writeHeader(new FrameHeader(WireProtocol.RESPONSE, WireProtocol.JSON, WireProtocol.VALUE,
+                id, 0, body.length), buffer);
+        buffer.put(body);
+        socket.getOutputStream().write(buffer.array());
+    }
+
     @Test
     void returnsAValueFromAnotherJvm() throws Exception {
         withProvider(port -> {
@@ -130,12 +204,16 @@ class DirectRpcTest {
     }
 
     private static void withProvider(Class<?> entryPoint, IntConsumer call) throws Exception {
+        withProvider(entryPoint, 1, call);
+    }
+
+    private static void withProvider(Class<?> entryPoint, int requestCount, IntConsumer call) throws Exception {
         var command = new ArrayList<String>();
         command.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
         String socketDir = System.getProperty("jdk.net.unixdomain.tmpdir");
         if (socketDir != null) command.add("-Djdk.net.unixdomain.tmpdir=" + socketDir);
         command.addAll(List.of("-cp", System.getProperty("surefire.test.class.path", System.getProperty("java.class.path")),
-                entryPoint.getName(), "0"));
+                entryPoint.getName(), "0", Integer.toString(requestCount)));
         Process provider = new ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.INHERIT).start();
         try {
             // 由系统分配端口，等待真实 bind 成功再连接，不靠提前抢占空闲端口或固定延时。

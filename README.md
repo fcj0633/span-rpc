@@ -62,7 +62,11 @@ try (var client = new DirectClient(config)) {
 }
 ```
 
-代理准备在本地完成，业务方法调用时建立短连接。构建和运行记录见 [DEMO-03 通用客户端动态代理](docs/04-development/tasks/DEMO-03-通用客户端动态代理.md)。
+代理准备在本地完成，首次调用才建立连接。同一客户端实例可在一条连接上依次调用同一地址的多个方法和服务。下面的命令让提供者在同一连接上处理一次除法、一次加法和一次问候，随后双方关闭连接并退出。构建和运行记录见 [DEMO-04 直连顺序复用](docs/04-development/tasks/DEMO-04-直连顺序复用.md)。
+
+```powershell
+.\span-rpc-examples\run-direct.ps1 -Rebuild -Operation sequence
+```
 
 ## 当前阶段
 
