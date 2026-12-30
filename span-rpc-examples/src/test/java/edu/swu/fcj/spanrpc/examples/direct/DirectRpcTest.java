@@ -1,5 +1,6 @@
 package edu.swu.fcj.spanrpc.examples.direct;
 
+import edu.swu.fcj.spanrpc.config.CallOverrides;
 import edu.swu.fcj.spanrpc.config.IpEndpoint;
 import edu.swu.fcj.spanrpc.error.ExecutionSummary;
 import edu.swu.fcj.spanrpc.error.FailureOrigin;
@@ -10,6 +11,7 @@ import edu.swu.fcj.spanrpc.protocol.WireProtocol;
 import edu.swu.fcj.spanrpc.server.ServiceDefinition;
 import org.junit.jupiter.api.Test;
 
+import java.io.BufferedReader;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
@@ -21,12 +23,71 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.function.IntConsumer;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class DirectRpcTest {
+    @Test
+    void matchesOutOfOrderRepliesFromOneProviderConnection() throws Exception {
+        withProvider(OverlapProvider.class, 3, (port, output) -> {
+            try (var client = DirectConsumer.openClient()) {
+                var service = client.refer(Overlap.class, endpoint(port));
+                var slow = CompletableFuture.supplyAsync(() -> assertDoesNotThrow(service::slow));
+                assertEquals("SLOW_ENTERED", readLine(output));
+                assertEquals(22, service.fast());
+                assertFalse(slow.isDone());
+                service.release();
+                assertEquals(11, slow.get(5, TimeUnit.SECONDS));
+            }
+        });
+    }
+
+    @Test
+    void aTimedOutRequestAndItsLateReplyDoNotInterruptOtherCalls() throws Exception {
+        try (var listener = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"));
+             var client = DirectConsumer.openClient()) {
+            listener.setSoTimeout(5000);
+            var firstReceived = new CountDownLatch(1);
+            var firstTimedOut = new CountDownLatch(1);
+            var server = CompletableFuture.runAsync(() -> {
+                try (var socket = listener.accept()) {
+                    socket.setSoTimeout(5000);
+                    long expired = requestId(socket);
+                    firstReceived.countDown();
+                    long remaining = requestId(socket);
+                    assertTrue(firstTimedOut.await(5, TimeUnit.SECONDS));
+                    reply(socket, expired, "99");
+                    reply(socket, remaining, "19");
+                    reply(socket, requestId(socket), "42");
+                } catch (IOException | InterruptedException failure) {
+                    throw new CompletionException(failure);
+                }
+            });
+            var address = endpoint(listener.getLocalPort());
+            var shortCall = client.refer(Calculator.class, address, new CallOverrides(1200, null));
+            var calculator = client.refer(Calculator.class, address);
+            try {
+                var expired = CompletableFuture.supplyAsync(
+                        () -> assertThrows(RpcException.class, () -> shortCall.divide(84, 2)));
+                assertTrue(firstReceived.await(5, TimeUnit.SECONDS));
+                var remaining = CompletableFuture.supplyAsync(() -> calculator.add(7, 12));
+                var timeout = expired.get(5, TimeUnit.SECONDS);
+                assertEquals(RpcErrorCode.TIMEOUT, timeout.code());
+                assertEquals(new ExecutionSummary(1, false, true), timeout.executionSummary().orElseThrow());
+                assertFalse(remaining.isDone());
+                firstTimedOut.countDown();
+                assertEquals(19, remaining.get(5, TimeUnit.SECONDS));
+                assertEquals(42, calculator.divide(84, 2));
+                server.get(5, TimeUnit.SECONDS);
+            } finally {
+                firstTimedOut.countDown();
+            }
+        }
+    }
+
     @Test
     void reusesOneConnectionAcrossInterfacesAndARemoteBusinessError() throws Exception {
         withProvider(DirectProvider.class, 4, port -> {
@@ -197,6 +258,28 @@ class DirectRpcTest {
         }
     }
 
+    public interface Overlap {
+        int slow() throws InterruptedException;
+        int fast();
+        void release();
+    }
+
+    public static final class OverlapProvider {
+        public static void main(String[] args) throws Exception {
+            var release = new CountDownLatch(1);
+            DirectProvider.serve(Integer.parseInt(args[0]), Integer.parseInt(args[1]),
+                    ServiceDefinition.prepare(Overlap.class, new Overlap() {
+                        @Override public int slow() throws InterruptedException {
+                            System.out.println("SLOW_ENTERED");
+                            if (!release.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("Slow call not released");
+                            return 11;
+                        }
+                        @Override public int fast() { return 22; }
+                        @Override public void release() { release.countDown(); }
+                    }));
+        }
+    }
+
     private static IpEndpoint endpoint(int port) { return IpEndpoint.ofLiteral("127.0.0.1", port); }
 
     private static void withProvider(IntConsumer call) throws Exception {
@@ -208,6 +291,25 @@ class DirectRpcTest {
     }
 
     private static void withProvider(Class<?> entryPoint, int requestCount, IntConsumer call) throws Exception {
+        withProvider(entryPoint, requestCount, (port, unused) -> call.accept(port));
+    }
+
+    @FunctionalInterface
+    private interface ProviderCall {
+        void run(int port, BufferedReader output) throws Exception;
+    }
+
+    private static String readLine(BufferedReader output) throws Exception {
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                return output.readLine();
+            } catch (IOException failure) {
+                throw new CompletionException(failure);
+            }
+        }).get(10, TimeUnit.SECONDS);
+    }
+
+    private static void withProvider(Class<?> entryPoint, int requestCount, ProviderCall call) throws Exception {
         var command = new ArrayList<String>();
         command.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
         String socketDir = System.getProperty("jdk.net.unixdomain.tmpdir");
@@ -215,17 +317,19 @@ class DirectRpcTest {
         command.addAll(List.of("-cp", System.getProperty("surefire.test.class.path", System.getProperty("java.class.path")),
                 entryPoint.getName(), "0", Integer.toString(requestCount)));
         Process provider = new ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.INHERIT).start();
+        var output = provider.inputReader();
         try {
             // 由系统分配端口，等待真实 bind 成功再连接，不靠提前抢占空闲端口或固定延时。
             String prefix = "READY 127.0.0.1:";
-            String address = CompletableFuture.supplyAsync(() -> provider.inputReader().lines()
-                    .filter(line -> line.startsWith(prefix)).findFirst().orElseThrow())
-                    .get(10, TimeUnit.SECONDS);
-            call.accept(Integer.parseInt(address.substring(prefix.length())));
+            String address = readLine(output);
+            assertNotNull(address);
+            assertTrue(address.startsWith(prefix), address);
+            call.run(Integer.parseInt(address.substring(prefix.length())), output);
             assertTrue(provider.waitFor(10, TimeUnit.SECONDS), "Provider did not stop");
             assertEquals(0, provider.exitValue());
         } finally {
             if (provider.isAlive()) provider.destroyForcibly().waitFor(5, TimeUnit.SECONDS);
+            output.close();
         }
     }
 }

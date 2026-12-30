@@ -32,16 +32,16 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeoutException;
 
-/** 固定地址的同步客户端，连续调用可共用一条连接。 */
+/** 固定地址的同步客户端，一条连接可承载多个在途调用。 */
 public final class DirectClient implements AutoCloseable {
     private static final Object[] NO_ARGUMENTS = {};
 
     private final ClientConfig config;
     private final CodecAssembly codec;
     private final ProtocolAssembly protocol;
-    private boolean calling;
+    private int active;
     private boolean closed;
-    // 仅接纳后的调用或空闲时的 close 可访问。
+    private boolean retiring;
     private DirectConnection connection;
 
     public DirectClient(ClientConfig config) {
@@ -79,42 +79,36 @@ public final class DirectClient implements AutoCloseable {
         if (targetMethod == null || !(plan.entries().get(targetMethod) instanceof PlanEntry.Ready)) {
             throw local(RpcErrorCode.METHOD_NOT_FOUND, FailureStage.REFERENCE, ExecutionSummary.empty());
         }
-        var call = beginCall();
+        var call = beginCall(reference.directTarget());
         try (call) {
-            return exchange(call, reference.directTarget(), plan, targetMethod, arguments, deadline);
+            return exchange(call, plan, targetMethod, arguments, deadline);
         } catch (IOException failure) {
             throw local(RpcErrorCode.INTERNAL, FailureStage.LIFECYCLE, call.evidence());
         }
     }
 
-    private Object exchange(Call call, IpEndpoint target, ProtocolAssembly.PreparedService plan,
+    private Object exchange(Call call, ProtocolAssembly.PreparedService plan,
                             ServiceMethod targetMethod, Object[] arguments, Deadline deadline) {
         FailureStage stage = FailureStage.REQUEST_ENCODE;
         try {
             checkProgress(deadline);
-            call.open(target, deadline);
+            call.open(deadline);
+            var current = call.current;
             try (var request = protocol.writeArguments(plan, targetMethod, call.attempt.id(),
-                    arguments == null ? NO_ARGUMENTS : arguments, connection::reserve, deadline::expired)) {
+                    arguments == null ? NO_ARGUMENTS : arguments, current::reserve, deadline::expired)) {
                 checkProgress(deadline);
                 stage = FailureStage.CONNECT;
                 call.attempted = true;
-                connection.connect(config.connectTimeoutMillis(), deadline);
+                var mailbox = current.connect(config.connectTimeoutMillis(), deadline);
                 checkProgress(deadline);
                 stage = FailureStage.SEND;
-                connection.send(call.attempt, request, deadline);
+                current.send(mailbox, call.attempt, request, deadline);
             }
             stage = FailureStage.RESPONSE_DECODE;
             var response = call.attempt.receive(deadline);
             checkProgress(deadline);
-            Object value;
-            try {
-                value = decode(plan, targetMethod, response, deadline);
-            } catch (RpcException remoteError) {
-                call.reusable = true;
-                throw remoteError;
-            }
+            Object value = decode(plan, targetMethod, response, deadline);
             checkProgress(deadline);
-            call.reusable = true;
             return value;
         } catch (InterruptedException failure) {
             Thread.currentThread().interrupt();
@@ -163,59 +157,68 @@ public final class DirectClient implements AutoCloseable {
         if (closed) throw local(RpcErrorCode.CLOSING, FailureStage.LIFECYCLE, ExecutionSummary.empty());
     }
 
-    private synchronized Call beginCall() {
+    private synchronized Call beginCall(IpEndpoint target) {
         checkOpen();
-        if (calling) throw local(RpcErrorCode.CLIENT_RESOURCE, FailureStage.CLIENT_ADMISSION, ExecutionSummary.empty());
-        calling = true;
-        return new Call();
+        boolean replace = connection == null || !connection.canBind(target);
+        if (retiring || active == DirectConnection.MAX_IN_FLIGHT || (replace && active != 0)) {
+            throw local(RpcErrorCode.CLIENT_RESOURCE, FailureStage.CLIENT_ADMISSION, ExecutionSummary.empty());
+        }
+        DirectConnection previous = null;
+        if (replace) {
+            previous = connection;
+            connection = new DirectConnection(config.transport(), target);
+            retiring = previous != null;
+        }
+        active++;
+        return new Call(connection, previous);
     }
 
-    private void endCall(boolean reusable) throws IOException {
+    private void endCall() throws IOException {
+        DirectConnection previous;
         synchronized (this) {
-            if (reusable && !closed) {
-                calling = false;
-                return;
-            }
+            active--;
+            if (active != 0 || (!closed && connection.connected())) return;
+            previous = detachConnection();
         }
+        releaseIdle(previous);
+    }
+
+    /** 调用方持有客户端锁，阻止清理完成前的新建连。 */
+    private DirectConnection detachConnection() {
+        var previous = connection;
+        connection = null;
+        retiring = true;
+        return previous;
+    }
+
+    private void releaseIdle(DirectConnection previous) throws IOException {
         try {
-            retireConnection();
+            if (previous != null) previous.close();
+        } catch (IOException | RuntimeException | Error failure) {
+            synchronized (this) { closed = true; }
+            throw failure;
         } finally {
             boolean release;
             synchronized (this) {
-                calling = false;
+                retiring = false;
                 release = closed;
             }
             if (release) codec.close();
         }
     }
 
-    private void retireConnection() throws IOException {
-        var retiring = connection;
-        connection = null;
-        if (retiring == null) return;
-        try {
-            retiring.close();
-        } catch (IOException | RuntimeException | Error failure) {
-            synchronized (this) { closed = true; }
-            throw failure;
-        }
-    }
-
     @Override public void close() {
-        boolean release;
+        DirectConnection previous;
         synchronized (this) {
             if (closed) return;
             closed = true;
-            release = !calling;
+            if (active != 0 || retiring) return;
+            previous = detachConnection();
         }
-        if (release) {
-            try {
-                retireConnection();
-            } catch (IOException failure) {
-                throw local(RpcErrorCode.INTERNAL, FailureStage.LIFECYCLE, ExecutionSummary.empty());
-            } finally {
-                codec.close();
-            }
+        try {
+            releaseIdle(previous);
+        } catch (IOException failure) {
+            throw local(RpcErrorCode.INTERNAL, FailureStage.LIFECYCLE, ExecutionSummary.empty());
         }
     }
 
@@ -234,17 +237,36 @@ public final class DirectClient implements AutoCloseable {
     }
 
     private final class Call implements AutoCloseable {
+        private final DirectConnection current;
+        private DirectConnection previous;
         private DirectConnection.Attempt attempt;
         private boolean attempted;
-        private boolean reusable;
 
-        void open(IpEndpoint target, Deadline deadline) throws IOException, TimeoutException, InterruptedException {
-            if (connection == null || !connection.reusableFor(target)) {
-                retireConnection();
-                checkProgress(deadline);
-                connection = new DirectConnection(config.transport(), target);
+        Call(DirectConnection current, DirectConnection previous) {
+            this.current = current;
+            this.previous = previous;
+        }
+
+        private void releasePrevious() throws IOException {
+            var retiringConnection = previous;
+            if (retiringConnection == null) return;
+            previous = null;
+            try {
+                retiringConnection.close();
+            } catch (IOException | RuntimeException | Error failure) {
+                synchronized (DirectClient.this) { closed = true; }
+                throw failure;
+            } finally {
+                synchronized (DirectClient.this) { retiring = false; }
             }
-            attempt = connection.begin();
+        }
+
+        void open(Deadline deadline) throws IOException, TimeoutException, InterruptedException {
+            if (previous != null) {
+                releasePrevious();
+                checkProgress(deadline);
+            }
+            attempt = current.begin();
         }
 
         ExecutionSummary evidence() {
@@ -254,12 +276,11 @@ public final class DirectClient implements AutoCloseable {
         }
 
         @Override public void close() throws IOException {
-            boolean finished = false;
             try {
-                if (attempt != null) connection.finish(attempt);
-                finished = true;
+                releasePrevious();
+                if (attempt != null) current.finish(attempt);
             } finally {
-                endCall(finished && reusable);
+                endCall();
             }
         }
     }

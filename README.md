@@ -68,6 +68,8 @@ try (var client = new DirectClient(config)) {
 .\span-rpc-examples\run-direct.ps1 -Rebuild -Operation sequence
 ```
 
+同一 `DirectClient` 可由多个业务线程调用，同一连接最多接纳四个在途请求。响应按连接和请求号匹配，业务线程独立等待自己的结果。独立提供者 JVM 的乱序回归和单请求超时隔离见 [DEMO-05 同连接并发与响应匹配](docs/04-development/tasks/DEMO-05-同连接并发与响应匹配.md)。
+
 ## 当前阶段
 
 在 [D0-01 工程初始化](docs/04-development/tasks/D0-01-工程初始化.md#7-实施记录)的基础上，`span-rpc-core` 已实现[服务身份与方法模型](docs/03-design/02-服务身份与方法模型.md)，通过 [D1-01 六项局部验收](docs/04-development/tasks/D1-01-服务身份与方法描述.md#7-实施记录)和 [D1-02 七项局部验收](docs/04-development/tasks/D1-02-可信方法目录与声明类型.md#4-实施记录)。

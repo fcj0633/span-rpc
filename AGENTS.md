@@ -12,7 +12,7 @@
 
 ## 工作规则
 
-- 双进程直连已支持同步服务端分派、客户端动态代理和顺序连接复用。使用 `.\span-rpc-examples\run-direct.ps1 -Rebuild -Operation sequence` 复现同一连接上的三个请求。当前每个客户端同时接纳一次调用，并发在途匹配、生产生命周期、G1～G3 及 D2-SER-05 按各自任务推进。见 [DEMO-04](docs/04-development/tasks/DEMO-04-直连顺序复用.md#实施与验收记录)。
+- 双进程直连已支持同步服务端分派、客户端动态代理、顺序复用和同连接有界并发。使用 `.\span-rpc-examples\run-direct.ps1 -Rebuild -Operation sequence` 复现同一连接上的三个顺序请求。乱序响应与超时隔离由集成测试验证，每客户端最多四个在途调用。生产生命周期、G1～G3 及 D2-SER-05 按各自任务推进。见 [DEMO-05](docs/04-development/tasks/DEMO-05-同连接并发与响应匹配.md#实施与验收记录)。
 - 最终需求复审有条件通过，概要设计 H3～H7 推荐方案已形成（H2 集中研究已结束，仅 R1 完成），H8 最终复核完成。AR-04～07 文档问题复核关闭，AR-01～03 技术风险未关闭，D1.5 为共享合同验证门槛。按 docs/02-architecture/README.md 及计划推进，未经验证的架构假设不得冻结。先读 docs/01-requirements/review/07-最终需求审查报告.md，按其阶段门槛处理 REV-074。未明确要求时不得自行开始代码实现或引入依赖。
 - DEV-PLAN-01、DESIGN-PLAN-01、[DESIGN-D0](docs/03-design/01-工程结构与开发规范.md) 和 TASK-D0-01 已完成。[D0-01 工程初始化](docs/04-development/tasks/D0-01-工程初始化.md#7-实施记录)已通过构建验收。[D1-01 服务身份与方法描述](docs/04-development/tasks/D1-01-服务身份与方法描述.md#7-实施记录)已按 [DESIGN-D1-SVC](docs/03-design/02-服务身份与方法模型.md) 第 4～6、9 节实现，六项局部验收通过。
 - [D1-02 可信方法目录与声明类型](docs/04-development/tasks/D1-02-可信方法目录与声明类型.md#4-实施记录)已通过 SVC-A01～SVC-A07。单方法资格、有效目录和提供者绑定准备分层校验。继承桥接的目标按详细设计 §7.5 在桥接声明接口判定。V2 仍负责数据恢复及类型、资源合同。不得将实验当生产通过或让 Agent 自行补全核心未决算法。

@@ -26,23 +26,23 @@ import java.util.concurrent.TimeoutException;
 final class DirectPeer implements AutoCloseable {
     static final int DEFAULT_PORT = 19090;
     static final TransportConfig TRANSPORT = new TransportConfig(16 * 1024, 5000);
-    private static final int BYTE_LIMIT = 128 * 1024;
+    static final int WORKERS = 4;
+    private static final int BYTE_LIMIT = NioEndpoint.CONNECTION_BYTES + 6 * WORKERS * TRANSPORT.maxFrameBytes();
 
     record Incoming(Channel channel, FrameLease frame) {}
 
     private final Semaphore bytes = new Semaphore(BYTE_LIMIT);
     final ByteCapacity capacity = size -> bytes.tryAcquire(size) ? () -> bytes.release(size) : null;
-    private final WriteAdmission writes = new WriteAdmission(1, capacity);
-    private final ArrayBlockingQueue<Incoming> inbox = new ArrayBlockingQueue<>(1);
+    private final WriteAdmission writes = new WriteAdmission(WORKERS, capacity);
+    private final ArrayBlockingQueue<Incoming> inbox = new ArrayBlockingQueue<>(WORKERS);
     private final NioEndpoint endpoint;
     final ProtocolAssembly protocol;
     private boolean closing;
-    private Channel replyChannel;
     private TxMailbox mailbox;
 
     DirectPeer(CodecAssembly codec) {
         protocol = new ProtocolAssembly(TRANSPORT, codec);
-        endpoint = NioEndpoint.open(TRANSPORT, true, 1, 1, 1, capacity, this::accept);
+        endpoint = NioEndpoint.open(TRANSPORT, true, 1, 1, WORKERS, capacity, this::accept);
     }
 
     private synchronized boolean accept(Channel channel, FrameLease frame) {
@@ -63,14 +63,13 @@ final class DirectPeer implements AutoCloseable {
         return request;
     }
 
-    void send(Channel channel, OutboundFrame frame, Deadline deadline) throws Exception {
+    void attach(Channel channel, Deadline deadline) throws Exception {
+        mailbox = channel.eventLoop().submit(() -> TxMailbox.attach((NioSocketChannel) channel, WORKERS, writes))
+                .get(deadline.remainingNanos(), TimeUnit.NANOSECONDS);
+    }
+
+    void send(OutboundFrame frame, Deadline deadline) throws Exception {
         try (frame) {
-            if (mailbox == null) {
-                mailbox = channel.eventLoop().submit(() -> TxMailbox.attach((NioSocketChannel) channel, 1, writes))
-                        .get(deadline.remainingNanos(), TimeUnit.NANOSECONDS);
-                replyChannel = channel;
-            }
-            if (channel != replyChannel) throw new IOException("Unexpected request connection");
             try (PreparedWrite write = mailbox.prepare(frame, deadline::expired)) {
                 if (write == null) throw new IOException("Write preparation refused");
                 var admission = mailbox.tryAdmit(write, deadline);
@@ -82,13 +81,11 @@ final class DirectPeer implements AutoCloseable {
 
     @Override
     public void close() throws Exception {
-        Incoming remaining;
         synchronized (this) {
             closing = true;
-            remaining = inbox.poll();
         }
         try {
-            if (remaining != null) remaining.frame().close();
+            for (Incoming remaining; (remaining = inbox.poll()) != null;) remaining.frame().close();
         } finally {
             endpoint.close();
         }
