@@ -10,7 +10,7 @@ import edu.swu.fcj.spanrpc.error.RpcException;
 /** 通过类型化的服务接口执行示例调用。 */
 public final class DirectConsumer {
     public static void main(String[] args) {
-        int port = args.length == 0 ? DirectPeer.DEFAULT_PORT : Integer.parseInt(args[0]);
+        int port = args.length == 0 ? DirectProvider.DEFAULT_PORT : Integer.parseInt(args[0]);
         var endpoint = IpEndpoint.ofLiteral("127.0.0.1", port);
         try (var client = openClient()) {
             if (args.length > 1 && args[1].equals("sequence")) {
@@ -42,7 +42,9 @@ public final class DirectConsumer {
     }
 
     static DirectClient openClient() {
-        return new DirectClient(ClientConfig.create(RegistryMode.DIRECT, null, null,
-                new CallOverrides(5000, null), null, null, DirectPeer.TRANSPORT));
+        var client = new DirectClient(ClientConfig.create(RegistryMode.DIRECT, null, null,
+                new CallOverrides(5000, null), null, null, DirectProvider.TRANSPORT));
+        client.start();
+        return client;
     }
 }

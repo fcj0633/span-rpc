@@ -138,7 +138,7 @@ class DirectRpcTest {
 
     private static long requestId(Socket socket) throws IOException {
         var input = socket.getInputStream();
-        var wire = new WireProtocol(DirectPeer.TRANSPORT);
+        var wire = new WireProtocol(DirectProvider.TRANSPORT);
         var header = wire.readHeader(ByteBuffer.wrap(input.readNBytes(WireProtocol.HEADER_BYTES)));
         assertEquals(WireProtocol.REQUEST, header.kind());
         input.skipNBytes(header.routeLength() + header.bodyLength());
@@ -147,7 +147,7 @@ class DirectRpcTest {
 
     private static void reply(Socket socket, long id, String value) throws IOException {
         var body = value.getBytes(StandardCharsets.UTF_8);
-        var wire = new WireProtocol(DirectPeer.TRANSPORT);
+        var wire = new WireProtocol(DirectProvider.TRANSPORT);
         var buffer = ByteBuffer.allocate(WireProtocol.HEADER_BYTES + body.length);
         wire.writeHeader(new FrameHeader(WireProtocol.RESPONSE, WireProtocol.JSON, WireProtocol.VALUE,
                 id, 0, body.length), buffer);

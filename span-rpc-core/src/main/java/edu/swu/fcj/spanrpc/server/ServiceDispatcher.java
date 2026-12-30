@@ -16,6 +16,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.TimeoutException;
+import java.util.function.BooleanSupplier;
 
 import static edu.swu.fcj.spanrpc.error.RemoteErrorCode.*;
 
@@ -45,6 +46,11 @@ public final class ServiceDispatcher {
     /** 借用调用方持有的完整帧。成功返回的出站帧由调用方发送或关闭。 */
     public OutboundFrame dispatch(FrameLease frame, ByteCapacity capacity, Deadline deadline)
             throws CodecFailure, TimeoutException {
+        return dispatch(frame, capacity, deadline, () -> true);
+    }
+
+    OutboundFrame dispatch(FrameLease frame, ByteCapacity capacity, Deadline deadline, BooleanSupplier running)
+            throws CodecFailure, TimeoutException {
         Objects.requireNonNull(capacity);
         var header = frame.header();
         if (header.kind() != WireProtocol.REQUEST || header.encoding() != WireProtocol.JSON) {
@@ -62,7 +68,7 @@ public final class ServiceDispatcher {
             if (service == null) throw new ProtocolException(ProtocolException.Reason.SERVICE_NOT_FOUND);
             bound = service.definition().findBound(input.route().method())
                     .orElseThrow(() -> new ProtocolException(ProtocolException.Reason.METHOD_NOT_FOUND));
-            request = input.readArguments(service.plan(), deadline::expired);
+            request = input.readArguments(service.plan(), () -> deadline.expired() || !running.getAsBoolean());
         } catch (ProtocolException invalid) {
             var code = switch (invalid.reason()) {
                 case SERVICE_NOT_FOUND -> SERVICE_NOT_FOUND;
@@ -82,6 +88,7 @@ public final class ServiceDispatcher {
 
         if (bound.serviceMethod() != request.method()) return error(id, REMOTE_INTERNAL, capacity, deadline);
         checkDeadline(deadline);
+        if (!running.getAsBoolean()) throw new TimeoutException("Server stopped before invocation");
         Object result;
         try {
             result = bound.method().invoke(bound.target(), request.arguments());
@@ -98,7 +105,8 @@ public final class ServiceDispatcher {
             return protocol.writeVoid(service.plan(), request.method(), id);
         }
         try {
-            return protocol.writeValue(service.plan(), request.method(), id, result, capacity, deadline::expired);
+            return protocol.writeValue(service.plan(), request.method(), id, result, capacity,
+                    () -> deadline.expired() || !running.getAsBoolean());
         } catch (CodecFailure failure) {
             if (failure.reason() == CodecFailure.Reason.STOPPED) throw failure;
             return error(id, RESPONSE_FAILURE, capacity, deadline);

@@ -7,6 +7,7 @@ import edu.swu.fcj.spanrpc.protocol.OutboundFrame;
 import edu.swu.fcj.spanrpc.protocol.ProtocolException;
 import edu.swu.fcj.spanrpc.protocol.WireProtocol;
 import edu.swu.fcj.spanrpc.time.Deadline;
+import edu.swu.fcj.spanrpc.time.NanoClock;
 import edu.swu.fcj.spanrpc.transport.FrameLease;
 import edu.swu.fcj.spanrpc.transport.NioEndpoint;
 import edu.swu.fcj.spanrpc.transport.PreparedWrite;
@@ -116,8 +117,17 @@ final class DirectConnection implements AutoCloseable {
 
     private void startConnect(int connectTimeout) {
         try {
-            endpoint = NioEndpoint.open(config, false, 1, 1, MAX_IN_FLIGHT + 1, this::reserve, this::accept);
-            var connect = endpoint.connect(new InetSocketAddress(target.address(), target.port()), connectTimeout);
+            var created = NioEndpoint.open(config, false, 1, 1, MAX_IN_FLIGHT + 1, this::reserve, this::accept);
+            boolean stopped;
+            synchronized (this) {
+                endpoint = created;
+                stopped = broken;
+            }
+            if (stopped) {
+                created.close();
+                return;
+            }
+            var connect = created.connect(new InetSocketAddress(target.address(), target.port()), connectTimeout);
             connect.addListener(done -> {
                 if (done.isSuccess()) installMailbox((NioSocketChannel) connect.channel());
                 else failConnection(done.cause());
@@ -182,12 +192,31 @@ final class DirectConnection implements AutoCloseable {
         if (response.isDone() && !response.isCompletedExceptionally()) response.join().close();
     }
 
+    synchronized void stopAdmission() {
+        failConnection(new EOFException("Client is closing"));
+    }
+
+    void shutdownTransport() {
+        NioEndpoint opened;
+        synchronized (this) { opened = endpoint; }
+        if (opened != null) opened.close();
+    }
+
+    boolean awaitReleased(Deadline deadline) {
+        NioEndpoint opened;
+        synchronized (this) { opened = endpoint; }
+        if (opened != null) {
+            var termination = opened.terminationFuture();
+            termination.awaitUninterruptibly(deadline.remainingNanos(), TimeUnit.NANOSECONDS);
+            if (!termination.isSuccess()) return false;
+        }
+        return writes.outstanding() == 0 && bytes.availablePermits() == byteLimit;
+    }
+
     @Override public void close() throws IOException {
-        if (endpoint == null) return;
-        endpoint.close();
-        var termination = endpoint.terminationFuture();
-        if (!termination.awaitUninterruptibly(5, TimeUnit.SECONDS) || !termination.isSuccess()
-                || writes.outstanding() != 0 || bytes.availablePermits() != byteLimit) {
+        stopAdmission();
+        shutdownTransport();
+        if (!awaitReleased(Deadline.afterMillis(NanoClock.SYSTEM, 5000))) {
             throw new IOException("Client transport cleanup incomplete");
         }
     }

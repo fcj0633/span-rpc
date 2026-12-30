@@ -16,6 +16,11 @@ import edu.swu.fcj.spanrpc.error.FailureStage;
 import edu.swu.fcj.spanrpc.error.RemoteErrorCode;
 import edu.swu.fcj.spanrpc.error.RpcErrorCode;
 import edu.swu.fcj.spanrpc.error.RpcException;
+import edu.swu.fcj.spanrpc.lifecycle.CleanupReport;
+import edu.swu.fcj.spanrpc.lifecycle.CloseRequest;
+import edu.swu.fcj.spanrpc.lifecycle.LifecycleModel;
+import edu.swu.fcj.spanrpc.lifecycle.LifecycleState;
+import edu.swu.fcj.spanrpc.lifecycle.LifecycleWait;
 import edu.swu.fcj.spanrpc.model.ServiceMethod;
 import edu.swu.fcj.spanrpc.protocol.ProtocolAssembly;
 import edu.swu.fcj.spanrpc.protocol.ProtocolException;
@@ -39,17 +44,31 @@ public final class DirectClient implements AutoCloseable {
     private final ClientConfig config;
     private final CodecAssembly codec;
     private final ProtocolAssembly protocol;
+    private final LifecycleModel lifecycle;
     private int active;
     private boolean closed;
     private boolean retiring;
     private DirectConnection connection;
+    private DirectConnection residual;
 
     public DirectClient(ClientConfig config) {
         this.config = Objects.requireNonNull(config);
         if (config.mode() != RegistryMode.DIRECT) throw new IllegalArgumentException("Expected DIRECT configuration");
+        lifecycle = new LifecycleModel(NanoClock.SYSTEM, config.lifecycle());
         codec = CodecAssembly.openDefault(config.serialization());
         protocol = new ProtocolAssembly(config.transport(), codec);
     }
+
+    public synchronized void start() {
+        checkOpen();
+        var deadline = lifecycle.beginStart();
+        if (!lifecycle.finishStart(deadline, null)) {
+            codec.close();
+            throw new RpcException(lifecycle.startOutcome().orElseThrow().failure());
+        }
+    }
+
+    public synchronized LifecycleState state() { return lifecycle.state(); }
 
     public <T> T refer(Class<T> service, IpEndpoint target) {
         return refer(service, target, null);
@@ -59,6 +78,7 @@ public final class DirectClient implements AutoCloseable {
         checkOpen();
         var reference = config.prepareReference(new ReferenceConfig(service, target, overrides));
         var plan = protocol.prepare(reference.catalog());
+        checkOpen();
         return service.cast(Proxy.newProxyInstance(service.getClassLoader(), new Class<?>[]{service},
                 (proxy, method, arguments) -> invoke(proxy, method, arguments, reference, plan)));
     }
@@ -91,32 +111,33 @@ public final class DirectClient implements AutoCloseable {
                             ServiceMethod targetMethod, Object[] arguments, Deadline deadline) {
         FailureStage stage = FailureStage.REQUEST_ENCODE;
         try {
-            checkProgress(deadline);
+            checkProgress(deadline, call);
             call.open(deadline);
             var current = call.current;
             try (var request = protocol.writeArguments(plan, targetMethod, call.attempt.id(),
                     arguments == null ? NO_ARGUMENTS : arguments, current::reserve, deadline::expired)) {
-                checkProgress(deadline);
+                checkProgress(deadline, call);
                 stage = FailureStage.CONNECT;
                 call.attempted = true;
                 var mailbox = current.connect(config.connectTimeoutMillis(), deadline);
-                checkProgress(deadline);
+                checkProgress(deadline, call);
                 stage = FailureStage.SEND;
                 current.send(mailbox, call.attempt, request, deadline);
             }
             stage = FailureStage.RESPONSE_DECODE;
             var response = call.attempt.receive(deadline);
-            checkProgress(deadline);
-            Object value = decode(plan, targetMethod, response, deadline);
-            checkProgress(deadline);
+            checkProgress(deadline, call);
+            Object value = decode(plan, targetMethod, response, deadline, call);
+            checkProgress(deadline, call);
             return value;
         } catch (InterruptedException failure) {
             Thread.currentThread().interrupt();
+            checkTerminal(deadline, call);
             throw local(RpcErrorCode.INTERRUPTED, FailureStage.CALL_CONTROL, call.evidence());
         } catch (TimeoutException failure) {
             throw timeout(call);
         } catch (CodecFailure failure) {
-            if (deadline.expired()) throw timeout(call);
+            checkTerminal(deadline, call);
             var code = switch (failure.reason()) {
                 case RESOURCE -> RpcErrorCode.CLIENT_RESOURCE;
                 case INTERNAL -> RpcErrorCode.INTERNAL;
@@ -124,25 +145,25 @@ public final class DirectClient implements AutoCloseable {
             };
             throw local(code, stage, call.evidence());
         } catch (ProtocolException failure) {
-            if (deadline.expired()) throw timeout(call);
+            checkTerminal(deadline, call);
             throw local(RpcErrorCode.PROTOCOL, stage, call.evidence());
         } catch (ExecutionException failure) {
-            if (deadline.expired()) throw timeout(call);
+            checkTerminal(deadline, call);
             var code = failure.getCause() instanceof ProtocolException ? RpcErrorCode.PROTOCOL : transportCode(stage);
             throw local(code, stage, call.evidence());
         } catch (IOException | IllegalStateException | RejectedExecutionException failure) {
-            if (deadline.expired()) throw timeout(call);
+            checkTerminal(deadline, call);
             throw local(transportCode(stage), stage, call.evidence());
         }
     }
 
     private Object decode(ProtocolAssembly.PreparedService plan, ServiceMethod method,
-                          FrameLease response, Deadline deadline)
+                          FrameLease response, Deadline deadline, Call call)
             throws CodecFailure, TimeoutException, InterruptedException {
         byte[] bytes = response.borrowBytes();
         if (response.header().status() == WireProtocol.ERROR) {
             var error = protocol.readError(bytes, 0, bytes.length, deadline::expired);
-            checkProgress(deadline);
+            checkProgress(deadline, call);
             var mapped = RemoteErrorCode.map(error);
             throw new RpcException(mapped.failure(), ExecutionSummary.empty().append(mapped.evidence()));
         }
@@ -155,10 +176,16 @@ public final class DirectClient implements AutoCloseable {
 
     private synchronized void checkOpen() {
         if (closed) throw local(RpcErrorCode.CLOSING, FailureStage.LIFECYCLE, ExecutionSummary.empty());
+        if (lifecycle.state() == LifecycleState.START_FAILED) {
+            throw local(RpcErrorCode.NOT_READY, FailureStage.LIFECYCLE, ExecutionSummary.empty());
+        }
     }
 
     private synchronized Call beginCall(IpEndpoint target) {
         checkOpen();
+        if (lifecycle.state() != LifecycleState.RUNNING) {
+            throw local(RpcErrorCode.NOT_READY, FailureStage.LIFECYCLE, ExecutionSummary.empty());
+        }
         boolean replace = connection == null || !connection.canBind(target);
         if (retiring || active == DirectConnection.MAX_IN_FLIGHT || (replace && active != 0)) {
             throw local(RpcErrorCode.CLIENT_RESOURCE, FailureStage.CLIENT_ADMISSION, ExecutionSummary.empty());
@@ -177,7 +204,8 @@ public final class DirectClient implements AutoCloseable {
         DirectConnection previous;
         synchronized (this) {
             active--;
-            if (active != 0 || (!closed && connection.connected())) return;
+            notifyAll();
+            if (closed || active != 0 || connection.connected()) return;
             previous = detachConnection();
         }
         releaseIdle(previous);
@@ -195,35 +223,63 @@ public final class DirectClient implements AutoCloseable {
         try {
             if (previous != null) previous.close();
         } catch (IOException | RuntimeException | Error failure) {
-            synchronized (this) { closed = true; }
+            synchronized (this) { closed = true; residual = previous; }
             throw failure;
         } finally {
             boolean release;
             synchronized (this) {
                 retiring = false;
                 release = closed;
+                notifyAll();
             }
             if (release) codec.close();
         }
     }
 
-    @Override public void close() {
-        DirectConnection previous;
+    public CleanupReport shutdown() {
+        CloseRequest request;
+        DirectConnection current;
         synchronized (this) {
-            if (closed) return;
+            // 客户端锁在连接锁之前。发送接管与停止许可在连接锁上确定顺序。
+            if (connection != null) connection.stopAdmission();
+            request = lifecycle.beginClose();
+            if (!request.owner()) {
+                LifecycleWait.until(this, request.deadline(), () -> lifecycle.closeReport().isPresent());
+                return lifecycle.closeReport().orElseThrow(
+                        () -> local(RpcErrorCode.CLOSING, FailureStage.LIFECYCLE, ExecutionSummary.empty()));
+            }
             closed = true;
-            if (active != 0 || retiring) return;
-            previous = detachConnection();
+            current = connection;
         }
-        try {
-            releaseIdle(previous);
-        } catch (IOException failure) {
-            throw local(RpcErrorCode.INTERNAL, FailureStage.LIFECYCLE, ExecutionSummary.empty());
+        if (current != null) current.shutdownTransport();
+        codec.close();
+        long remaining;
+        DirectConnection prior;
+        synchronized (this) {
+            LifecycleWait.until(this, request.deadline(), () -> active == 0 && !retiring);
+            remaining = active + (retiring ? 1 : 0);
+            prior = residual;
+            connection = null;
+        }
+        if (current != null && !current.awaitReleased(request.deadline())) remaining++;
+        if (prior != null && !prior.awaitReleased(request.deadline())) remaining++;
+        remaining += codec.cleanupSnapshot().remainingLocalResponsibilities();
+        synchronized (this) {
+            var report = lifecycle.finishClose(request, new CleanupReport(remaining, 0));
+            notifyAll();
+            return report;
         }
     }
 
-    private static void checkProgress(Deadline deadline) throws TimeoutException, InterruptedException {
-        if (deadline.expired()) throw new TimeoutException();
+    @Override public void close() { shutdown(); }
+
+    private synchronized void checkTerminal(Deadline deadline, Call call) {
+        if (deadline.expired()) throw timeout(call);
+        if (closed) throw local(RpcErrorCode.CLOSING, FailureStage.LIFECYCLE, call.evidence());
+    }
+
+    private void checkProgress(Deadline deadline, Call call) throws InterruptedException {
+        checkTerminal(deadline, call);
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
     }
 
@@ -254,17 +310,20 @@ public final class DirectClient implements AutoCloseable {
             try {
                 retiringConnection.close();
             } catch (IOException | RuntimeException | Error failure) {
-                synchronized (DirectClient.this) { closed = true; }
+                synchronized (DirectClient.this) { closed = true; residual = retiringConnection; }
                 throw failure;
             } finally {
-                synchronized (DirectClient.this) { retiring = false; }
+                synchronized (DirectClient.this) {
+                    retiring = false;
+                    DirectClient.this.notifyAll();
+                }
             }
         }
 
         void open(Deadline deadline) throws IOException, TimeoutException, InterruptedException {
             if (previous != null) {
                 releasePrevious();
-                checkProgress(deadline);
+                checkProgress(deadline, this);
             }
             attempt = current.begin();
         }

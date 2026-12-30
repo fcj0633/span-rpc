@@ -58,6 +58,7 @@ var config = ClientConfig.create(RegistryMode.DIRECT, null, null, null, null);
 try (var client = new DirectClient(config)) {
     var target = IpEndpoint.ofLiteral("127.0.0.1", 19090);
     Calculator calculator = client.refer(Calculator.class, target);
+    client.start();
     System.out.println(calculator.divide(84, 2));
 }
 ```
@@ -69,6 +70,8 @@ try (var client = new DirectClient(config)) {
 ```
 
 同一 `DirectClient` 可由多个业务线程调用，同一连接最多接纳四个在途请求。响应按连接和请求号匹配，业务线程独立等待自己的结果。独立提供者 JVM 的乱序回归和单请求超时隔离见 [DEMO-05 同连接并发与响应匹配](docs/04-development/tasks/DEMO-05-同连接并发与响应匹配.md)。
+
+客户端可以在 `start()` 前准备引用，业务调用从启动成功后开始。提供者由 `DirectServer.start()` 绑定端口。应用控制线程可对任一角色调用 `shutdown()` 获取 `CleanupReport`，其中记录关闭期限内仍未确认释放的责任。见 [DEMO-06 直连启动与有界关闭](docs/04-development/tasks/DEMO-06-直连启动与有界关闭.md)。
 
 ## 当前阶段
 

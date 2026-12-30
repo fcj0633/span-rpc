@@ -219,6 +219,11 @@ public final class NioEndpoint implements AutoCloseable {
 
     public Future<?> terminationFuture() { return workers.terminationFuture(); }
 
+    public boolean terminatedSuccessfully() {
+        return workers.terminationFuture().isSuccess()
+                && (acceptor == null || acceptor.terminationFuture().isSuccess());
+    }
+
     private final class ConnectionPermit {
         private final ByteCapacity.Reservation reservation;
         private final AtomicBoolean released = new AtomicBoolean();
