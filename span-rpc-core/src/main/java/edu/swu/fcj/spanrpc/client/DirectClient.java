@@ -50,9 +50,10 @@ public final class DirectClient implements AutoCloseable {
     private final ProtocolAssembly protocol;
     private final LifecycleModel lifecycle;
     private final ServiceDiscovery discovery;
+    private final NanoClock clock;
     private int active;
     private int discovering;
-    private boolean closed;
+    private Long closedAtNanos;
     private boolean retiring;
     private DirectConnection connection;
     private DirectConnection residual;
@@ -62,12 +63,17 @@ public final class DirectClient implements AutoCloseable {
     }
 
     public DirectClient(ClientConfig config, ServiceDiscovery discovery) {
+        this(config, discovery, NanoClock.SYSTEM);
+    }
+
+    DirectClient(ClientConfig config, ServiceDiscovery discovery, NanoClock clock) {
         this.config = Objects.requireNonNull(config);
         if ((config.mode() == RegistryMode.NACOS) != (discovery != null)) {
             throw new IllegalArgumentException("Registry mode and discovery must match");
         }
         this.discovery = discovery;
-        lifecycle = new LifecycleModel(NanoClock.SYSTEM, config.lifecycle());
+        this.clock = Objects.requireNonNull(clock);
+        lifecycle = new LifecycleModel(clock, config.lifecycle());
         codec = CodecAssembly.openDefault(config.serialization());
         protocol = new ProtocolAssembly(config.transport(), codec);
     }
@@ -112,7 +118,7 @@ public final class DirectClient implements AutoCloseable {
                 default -> throw new AssertionError(method);
             };
         }
-        var deadline = Deadline.afterMillis(NanoClock.SYSTEM, reference.policy().timeoutMillis());
+        var deadline = Deadline.afterMillis(clock, reference.policy().timeoutMillis());
         var targetMethod = reference.catalog().resolveLocal(method).orElse(null);
         if (targetMethod == null || !(plan.entries().get(targetMethod) instanceof PlanEntry.Ready)) {
             throw local(RpcErrorCode.METHOD_NOT_FOUND, FailureStage.REFERENCE, ExecutionSummary.empty());
@@ -188,6 +194,7 @@ public final class DirectClient implements AutoCloseable {
             checkTerminal(deadline, call);
             throw local(RpcErrorCode.INTERRUPTED, FailureStage.CALL_CONTROL, call.evidence());
         } catch (TimeoutException failure) {
+            checkTerminal(deadline, call);
             throw timeout(call);
         } catch (CodecFailure failure) {
             checkTerminal(deadline, call);
@@ -228,7 +235,9 @@ public final class DirectClient implements AutoCloseable {
     }
 
     private synchronized void checkOpen() {
-        if (closed) throw local(RpcErrorCode.CLOSING, FailureStage.LIFECYCLE, ExecutionSummary.empty());
+        if (closedAtNanos != null) {
+            throw local(RpcErrorCode.CLOSING, FailureStage.LIFECYCLE, ExecutionSummary.empty());
+        }
         if (lifecycle.state() == LifecycleState.START_FAILED) {
             throw local(RpcErrorCode.NOT_READY, FailureStage.LIFECYCLE, ExecutionSummary.empty());
         }
@@ -260,12 +269,12 @@ public final class DirectClient implements AutoCloseable {
         return new Call(connection, previous);
     }
 
-    private void endCall() throws IOException {
+    private void endCall() {
         DirectConnection previous;
         synchronized (this) {
             active--;
             notifyAll();
-            if (closed || active != 0 || connection.connected()) return;
+            if (closedAtNanos != null || active != 0 || connection.connected()) return;
             previous = detachConnection();
         }
         releaseIdle(previous);
@@ -279,37 +288,47 @@ public final class DirectClient implements AutoCloseable {
         return previous;
     }
 
-    private void releaseIdle(DirectConnection previous) throws IOException {
+    private void releaseIdle(DirectConnection previous) {
+        boolean released = false;
         try {
-            if (previous != null) previous.close();
-        } catch (IOException | RuntimeException | Error failure) {
-            synchronized (this) { closed = true; residual = previous; }
-            throw failure;
+            previous.close();
+            released = true;
+        } catch (IOException incomplete) {
+            // 调用结果已确定。尚未释放的连接责任留给关闭报告。
         } finally {
             boolean release;
             synchronized (this) {
+                if (!released) {
+                    stopAccepting();
+                    residual = previous;
+                }
                 retiring = false;
-                release = closed;
+                release = closedAtNanos != null;
                 notifyAll();
             }
             if (release) codec.close();
         }
     }
 
+    /** 调用方持有客户端锁，保留首次停止接纳在单调时钟上的时刻。 */
+    private void stopAccepting() {
+        if (closedAtNanos == null) closedAtNanos = clock.nanoTime();
+    }
+
     public CleanupReport shutdown() {
         CloseRequest request;
         DirectConnection current;
         synchronized (this) {
-            // 客户端锁在连接锁之前。发送接管与停止许可在连接锁上确定顺序。
-            if (connection != null) connection.stopAdmission();
             request = lifecycle.beginClose();
             if (!request.owner()) {
                 LifecycleWait.until(this, request.deadline(), () -> lifecycle.closeReport().isPresent());
                 return lifecycle.closeReport().orElseThrow(
                         () -> local(RpcErrorCode.CLOSING, FailureStage.LIFECYCLE, ExecutionSummary.empty()));
             }
-            closed = true;
+            stopAccepting();
             current = connection;
+            // 客户端锁在连接锁之前。发送接管与停止许可在连接锁上确定顺序。
+            if (current != null) current.stopAdmission();
         }
         if (current != null) current.shutdownTransport();
         codec.close();
@@ -337,8 +356,10 @@ public final class DirectClient implements AutoCloseable {
     @Override public void close() { shutdown(); }
 
     private synchronized void checkTerminal(Deadline deadline, Call call) {
-        if (deadline.expired()) throw timeout(call);
-        if (closed) throw local(RpcErrorCode.CLOSING, FailureStage.LIFECYCLE, call.evidence());
+        // 关闭与截止按事件发生时刻排序，调用线程恢复调度的时刻不改写结果。
+        long terminalCheck = closedAtNanos == null ? clock.nanoTime() : closedAtNanos;
+        if (deadline.remainingNanosAt(terminalCheck) == 0) throw timeout(call);
+        if (closedAtNanos != null) throw local(RpcErrorCode.CLOSING, FailureStage.LIFECYCLE, call.evidence());
     }
 
     private void checkProgress(Deadline deadline, Call call) throws InterruptedException {
@@ -373,7 +394,7 @@ public final class DirectClient implements AutoCloseable {
             try {
                 retiringConnection.close();
             } catch (IOException | RuntimeException | Error failure) {
-                synchronized (DirectClient.this) { closed = true; residual = retiringConnection; }
+                synchronized (DirectClient.this) { stopAccepting(); residual = retiringConnection; }
                 throw failure;
             } finally {
                 synchronized (DirectClient.this) {

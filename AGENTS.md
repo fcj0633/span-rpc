@@ -15,6 +15,7 @@
 - 双进程直连支持同步服务端分派、客户端动态代理、顺序复用和同连接有界并发。两端显式启动并支持有界安全关闭。使用 `.\span-rpc-examples\run-direct.ps1 -Rebuild -Operation sequence` 复现同一连接上的三个顺序请求。生产生命周期、G1～G3 及 D2-SER-05 按各自任务推进。见 [DEMO-06](docs/04-development/tasks/DEMO-06-直连启动与有界关闭.md#实施与验收记录)。
 - [DEMO-07](docs/04-development/tasks/DEMO-07-Nacos注册发现与真实调用.md#实施与验收记录) 已在启用认证的真实 Nacos 3.3.2 单节点通过注册、按身份发现、TCP 调用和关闭注销验证。V1/D6 的共享订阅、集群及跨模块合同按原任务推进。
 - 双进程主路径复用 [D5-01](docs/04-development/tasks/D5-01-双进程直连主路径验收.md#实施与验收记录) 的双向角色、并发与启停验收。Nacos 主路径优先使用本地官方独立发行包，涉及容器部署场景时再使用 Docker。
+- [D5-02](docs/04-development/tasks/D5-02-直连终态与资源释放.md#实施与验收记录) 已验证关闭与截止的先后判断、迟到和重复响应隔离、清理报告及对端 EOF。G1～G3 与 D5/M4 正式验收仍按对应任务推进。
 - 最终需求复审有条件通过，概要设计 H3～H7 推荐方案已形成（H2 集中研究已结束，仅 R1 完成），H8 最终复核完成。AR-04～07 文档问题复核关闭，AR-01～03 技术风险未关闭，D1.5 为共享合同验证门槛。按 docs/02-architecture/README.md 及计划推进，未经验证的架构假设不得冻结。先读 docs/01-requirements/review/07-最终需求审查报告.md，按其阶段门槛处理 REV-074。未明确要求时不得自行开始代码实现或引入依赖。
 - DEV-PLAN-01、DESIGN-PLAN-01、[DESIGN-D0](docs/03-design/01-工程结构与开发规范.md) 和 TASK-D0-01 已完成。[D0-01 工程初始化](docs/04-development/tasks/D0-01-工程初始化.md#7-实施记录)已通过构建验收。[D1-01 服务身份与方法描述](docs/04-development/tasks/D1-01-服务身份与方法描述.md#7-实施记录)已按 [DESIGN-D1-SVC](docs/03-design/02-服务身份与方法模型.md) 第 4～6、9 节实现，六项局部验收通过。
 - [D1-02 可信方法目录与声明类型](docs/04-development/tasks/D1-02-可信方法目录与声明类型.md#4-实施记录)已通过 SVC-A01～SVC-A07。单方法资格、有效目录和提供者绑定准备分层校验。继承桥接的目标按详细设计 §7.5 在桥接声明接口判定。V2 仍负责数据恢复及类型、资源合同。不得将实验当生产通过或让 Agent 自行补全核心未决算法。

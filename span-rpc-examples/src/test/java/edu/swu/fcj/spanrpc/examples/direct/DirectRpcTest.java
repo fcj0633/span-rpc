@@ -87,8 +87,11 @@ class DirectRpcTest {
                     long remaining = requestId(socket);
                     assertTrue(firstTimedOut.await(5, TimeUnit.SECONDS));
                     reply(socket, expired, "99");
+                    reply(socket, expired, "98");
                     reply(socket, remaining, "19");
+                    reply(socket, remaining, "97");
                     reply(socket, requestId(socket), "42");
+                    assertEquals(-1, socket.getInputStream().read(), "Peer did not close the reused connection");
                 } catch (IOException | InterruptedException failure) {
                     throw new CompletionException(failure);
                 }
@@ -108,7 +111,11 @@ class DirectRpcTest {
                 firstTimedOut.countDown();
                 assertEquals(19, remaining.get(5, TimeUnit.SECONDS));
                 assertEquals(42, calculator.divide(84, 2));
+                var report = client.shutdown();
+                assertTrue(report.complete(), report.toString());
                 server.get(5, TimeUnit.SECONDS);
+                assertSame(report, client.shutdown());
+                assertSame(timeout, expired.join());
             } finally {
                 firstTimedOut.countDown();
             }

@@ -75,6 +75,8 @@ try (var client = new DirectClient(config)) {
 
 双 JVM 同时提供与消费服务的验收入口、测试范围和结果见 [D5-01 双进程直连主路径](docs/04-development/tasks/D5-01-双进程直连主路径验收.md)。
 
+关闭与超时的先后由单调时钟判定，已确定的调用结果保留。迟到或重复响应的隔离和连接释放证据见 [D5-02 直连终态与资源释放](docs/04-development/tasks/D5-02-直连终态与资源释放.md)。
+
 ## 验证 Nacos 注册、调用与注销
 
 准备独立的 Nacos 3.3.2 单节点。Windows 可解压 [Nacos 3.3.2 官方发行包](https://github.com/alibaba/nacos/releases/tag/3.3.2)，从解压目录运行 `.\bin\startup.cmd -m standalone`。按官方说明配置服务端认证密钥和身份，并在首次运行时初始化管理员。默认客户端 HTTP 端口为 `8848`，gRPC 端口为 `9848`。本地需要换端口时，配置 `nacos.server.main.port` 并把新端口传给示例，gRPC 仍使用主端口加 1000。 [Nacos 官方单机启动说明](https://nacos.io/en/docs/latest/quickstart/quick-start/)
