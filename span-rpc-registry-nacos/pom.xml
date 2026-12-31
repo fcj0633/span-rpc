@@ -19,5 +19,9 @@
             <groupId>edu.swu.fcj.spanrpc</groupId>
             <artifactId>span-rpc-core</artifactId>
         </dependency>
+        <dependency>
+            <groupId>com.alibaba.nacos</groupId>
+            <artifactId>nacos-client</artifactId>
+        </dependency>
     </dependencies>
 </project>

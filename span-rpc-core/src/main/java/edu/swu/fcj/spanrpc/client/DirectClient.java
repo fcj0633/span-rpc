@@ -6,6 +6,7 @@ import edu.swu.fcj.spanrpc.codec.PlanEntry;
 import edu.swu.fcj.spanrpc.config.CallOverrides;
 import edu.swu.fcj.spanrpc.config.ClientConfig;
 import edu.swu.fcj.spanrpc.config.IpEndpoint;
+import edu.swu.fcj.spanrpc.config.LoadBalanceMode;
 import edu.swu.fcj.spanrpc.config.PreparedReference;
 import edu.swu.fcj.spanrpc.config.ReferenceConfig;
 import edu.swu.fcj.spanrpc.config.RegistryMode;
@@ -25,6 +26,7 @@ import edu.swu.fcj.spanrpc.model.ServiceMethod;
 import edu.swu.fcj.spanrpc.protocol.ProtocolAssembly;
 import edu.swu.fcj.spanrpc.protocol.ProtocolException;
 import edu.swu.fcj.spanrpc.protocol.WireProtocol;
+import edu.swu.fcj.spanrpc.registry.ServiceDiscovery;
 import edu.swu.fcj.spanrpc.time.Deadline;
 import edu.swu.fcj.spanrpc.time.NanoClock;
 import edu.swu.fcj.spanrpc.transport.FrameLease;
@@ -35,9 +37,11 @@ import java.lang.reflect.Proxy;
 import java.util.Objects;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 
-/** 固定地址的同步客户端，一条连接可承载多个在途调用。 */
+/** 同步 TCP 客户端，一条连接可承载多个在途调用。 */
 public final class DirectClient implements AutoCloseable {
     private static final Object[] NO_ARGUMENTS = {};
 
@@ -45,15 +49,24 @@ public final class DirectClient implements AutoCloseable {
     private final CodecAssembly codec;
     private final ProtocolAssembly protocol;
     private final LifecycleModel lifecycle;
+    private final ServiceDiscovery discovery;
     private int active;
+    private int discovering;
     private boolean closed;
     private boolean retiring;
     private DirectConnection connection;
     private DirectConnection residual;
 
     public DirectClient(ClientConfig config) {
+        this(config, null);
+    }
+
+    public DirectClient(ClientConfig config, ServiceDiscovery discovery) {
         this.config = Objects.requireNonNull(config);
-        if (config.mode() != RegistryMode.DIRECT) throw new IllegalArgumentException("Expected DIRECT configuration");
+        if ((config.mode() == RegistryMode.NACOS) != (discovery != null)) {
+            throw new IllegalArgumentException("Registry mode and discovery must match");
+        }
+        this.discovery = discovery;
         lifecycle = new LifecycleModel(NanoClock.SYSTEM, config.lifecycle());
         codec = CodecAssembly.openDefault(config.serialization());
         protocol = new ProtocolAssembly(config.transport(), codec);
@@ -70,6 +83,10 @@ public final class DirectClient implements AutoCloseable {
 
     public synchronized LifecycleState state() { return lifecycle.state(); }
 
+    public <T> T refer(Class<T> service) {
+        return refer(service, null, null);
+    }
+
     public <T> T refer(Class<T> service, IpEndpoint target) {
         return refer(service, target, null);
     }
@@ -78,19 +95,20 @@ public final class DirectClient implements AutoCloseable {
         checkOpen();
         var reference = config.prepareReference(new ReferenceConfig(service, target, overrides));
         var plan = protocol.prepare(reference.catalog());
+        var cursor = new AtomicInteger();
         checkOpen();
         return service.cast(Proxy.newProxyInstance(service.getClassLoader(), new Class<?>[]{service},
-                (proxy, method, arguments) -> invoke(proxy, method, arguments, reference, plan)));
+                (proxy, method, arguments) -> invoke(proxy, method, arguments, reference, plan, cursor)));
     }
 
     private Object invoke(Object proxy, Method method, Object[] arguments, PreparedReference reference,
-                          ProtocolAssembly.PreparedService plan) {
+                          ProtocolAssembly.PreparedService plan, AtomicInteger cursor) {
         if (method.getDeclaringClass() == Object.class) {
             return switch (method.getName()) {
                 case "equals" -> proxy == arguments[0];
                 case "hashCode" -> System.identityHashCode(proxy);
                 case "toString" -> "SpanRPC proxy[" + reference.identity().interfaceName()
-                        + ", " + reference.directTarget() + "]";
+                        + ", " + (discovery == null ? reference.directTarget() : config.mode()) + "]";
                 default -> throw new AssertionError(method);
             };
         }
@@ -99,11 +117,46 @@ public final class DirectClient implements AutoCloseable {
         if (targetMethod == null || !(plan.entries().get(targetMethod) instanceof PlanEntry.Ready)) {
             throw local(RpcErrorCode.METHOD_NOT_FOUND, FailureStage.REFERENCE, ExecutionSummary.empty());
         }
-        var call = beginCall(reference.directTarget());
+        var call = discovery == null ? beginCall(reference.directTarget())
+                : discoverAndBegin(reference, deadline, cursor);
         try (call) {
             return exchange(call, plan, targetMethod, arguments, deadline);
         } catch (IOException failure) {
             throw local(RpcErrorCode.INTERNAL, FailureStage.LIFECYCLE, call.evidence());
+        }
+    }
+
+    private Call discoverAndBegin(PreparedReference reference, Deadline deadline, AtomicInteger cursor) {
+        synchronized (this) {
+            checkAdmission();
+            discovering++;
+        }
+        boolean resolving = true;
+        try {
+            var targets = discovery.discover(reference.identity(), deadline);
+            synchronized (this) {
+                discovering--;
+                resolving = false;
+                notifyAll();
+                checkOpen();
+                if (deadline.expired()) {
+                    throw local(RpcErrorCode.TIMEOUT, FailureStage.DISCOVERY, ExecutionSummary.empty());
+                }
+                if (targets.isEmpty()) {
+                    throw local(RpcErrorCode.NO_AVAILABLE_INSTANCE, FailureStage.DISCOVERY, ExecutionSummary.empty());
+                }
+                int index = reference.policy().balance() == LoadBalanceMode.RANDOM
+                        ? ThreadLocalRandom.current().nextInt(targets.size())
+                        : Math.floorMod(cursor.getAndIncrement(), targets.size());
+                return beginCall(targets.get(index));
+            }
+        } finally {
+            if (resolving) {
+                synchronized (this) {
+                    discovering--;
+                    notifyAll();
+                }
+            }
         }
     }
 
@@ -181,13 +234,20 @@ public final class DirectClient implements AutoCloseable {
         }
     }
 
-    private synchronized Call beginCall(IpEndpoint target) {
+    private void checkAdmission() {
         checkOpen();
         if (lifecycle.state() != LifecycleState.RUNNING) {
             throw local(RpcErrorCode.NOT_READY, FailureStage.LIFECYCLE, ExecutionSummary.empty());
         }
+        if (retiring || active + discovering >= DirectConnection.MAX_IN_FLIGHT) {
+            throw local(RpcErrorCode.CLIENT_RESOURCE, FailureStage.CLIENT_ADMISSION, ExecutionSummary.empty());
+        }
+    }
+
+    private synchronized Call beginCall(IpEndpoint target) {
+        checkAdmission();
         boolean replace = connection == null || !connection.canBind(target);
-        if (retiring || active == DirectConnection.MAX_IN_FLIGHT || (replace && active != 0)) {
+        if (replace && active != 0) {
             throw local(RpcErrorCode.CLIENT_RESOURCE, FailureStage.CLIENT_ADMISSION, ExecutionSummary.empty());
         }
         DirectConnection previous = null;
@@ -253,11 +313,12 @@ public final class DirectClient implements AutoCloseable {
         }
         if (current != null) current.shutdownTransport();
         codec.close();
+        var registryReport = discovery == null ? new CleanupReport(0, 0) : discovery.shutdown(request.deadline());
         long remaining;
         DirectConnection prior;
         synchronized (this) {
-            LifecycleWait.until(this, request.deadline(), () -> active == 0 && !retiring);
-            remaining = active + (retiring ? 1 : 0);
+            LifecycleWait.until(this, request.deadline(), () -> active == 0 && discovering == 0 && !retiring);
+            remaining = active + discovering + (retiring ? 1 : 0);
             prior = residual;
             connection = null;
         }
@@ -265,7 +326,9 @@ public final class DirectClient implements AutoCloseable {
         if (prior != null && !prior.awaitReleased(request.deadline())) remaining++;
         remaining += codec.cleanupSnapshot().remainingLocalResponsibilities();
         synchronized (this) {
-            var report = lifecycle.finishClose(request, new CleanupReport(remaining, 0));
+            var report = lifecycle.finishClose(request, new CleanupReport(
+                    remaining + registryReport.remainingLocalResponsibilities(),
+                    registryReport.uncertainRemoteResponsibilities()));
             notifyAll();
             return report;
         }

@@ -1,6 +1,6 @@
 # SpanRPC
 
-SpanRPC 是一个开发中的轻量级 Java RPC 框架，使用 Java 21、Netty 和 TCP。当前可以在本机运行双进程直连示例，Nacos 注册与发现尚未接入。
+SpanRPC 是一个开发中的轻量级 Java RPC 框架，使用 Java 21、Netty 和 TCP。支持本机双进程直连，以及经 Nacos 注册和发现的真实 TCP 调用。
 
 ## 运行双进程直连示例
 
@@ -73,6 +73,19 @@ try (var client = new DirectClient(config)) {
 
 客户端可以在 `start()` 前准备引用，业务调用从启动成功后开始。提供者由 `DirectServer.start()` 绑定端口。应用控制线程可对任一角色调用 `shutdown()` 获取 `CleanupReport`，其中记录关闭期限内仍未确认释放的责任。见 [DEMO-06 直连启动与有界关闭](docs/04-development/tasks/DEMO-06-直连启动与有界关闭.md)。
 
+## 验证 Nacos 注册、调用与注销
+
+准备独立的 Nacos 3.3.2 单节点，启用认证，确保本机可以访问客户端 HTTP 端口和 gRPC 端口。Docker 环境可按 [Nacos 官方部署说明](https://nacos.io/en/docs/latest/quickstart/quick-start-docker/)启动，并在首次运行时初始化管理员。以下命令使用本机默认 HTTP 端口 `8848` 和 gRPC 端口 `9848`。如需映射其他端口，保持两者相差 1000。
+
+在运行进程的环境中设置 `SPAN_RPC_NACOS_USERNAME` 和 `SPAN_RPC_NACOS_PASSWORD`，凭据由独立测试实例提供。然后在仓库根目录运行。
+
+```powershell
+mvn -B -ntp verify org.apache.maven.plugins:maven-dependency-plugin:3.8.1:copy-dependencies "-DincludeScope=runtime" "-Djdk.net.unixdomain.tmpdir=$PWD"
+java "-Djdk.net.unixdomain.tmpdir=$PWD" -cp "span-rpc-examples/target/classes;span-rpc-examples/target/dependency/*" edu.swu.fcj.spanrpc.examples.nacos.NacosSmoke 8848 19090
+```
+
+示例在同一 JVM 中装配两端，通过真实 Nacos 查询和本机 TCP 完成调用。提供者注册接口的完整服务身份，客户端用 `client.refer(GreetingService.class)` 创建代理。预期可看到 `REGISTERED`、`RPC Hello, Nacos!` 和 `DEREGISTERED`。最后由独立 SDK 查询确认该实例消失。验证范围见 [DEMO-07](docs/04-development/tasks/DEMO-07-Nacos注册发现与真实调用.md)。
+
 ## 当前阶段
 
 在 [D0-01 工程初始化](docs/04-development/tasks/D0-01-工程初始化.md#7-实施记录)的基础上，`span-rpc-core` 已实现[服务身份与方法模型](docs/03-design/02-服务身份与方法模型.md)，通过 [D1-01 六项局部验收](docs/04-development/tasks/D1-01-服务身份与方法描述.md#7-实施记录)和 [D1-02 七项局部验收](docs/04-development/tasks/D1-02-可信方法目录与声明类型.md#4-实施记录)。
@@ -90,8 +103,8 @@ try (var client = new DirectClient(config)) {
 | 模块 | 用途 | 当前直接依赖 |
 |---|---|---|
 | `span-rpc-core` | 原生 Java 核心 | Jackson Core 2.21.10、Netty 4.2.22.Final（transport / buffer）；测试使用 JUnit Jupiter |
-| `span-rpc-registry-nacos` | Nacos 适配 | `span-rpc-core` |
-| `span-rpc-examples` | 双进程直连示例 | `span-rpc-core`、`span-rpc-registry-nacos`、`netty-transport`，测试使用 JUnit Jupiter |
+| `span-rpc-registry-nacos` | Nacos 适配 | `span-rpc-core`、Nacos Java SDK 3.3.2 |
+| `span-rpc-examples` | 双进程直连与 Nacos 示例 | `span-rpc-core`、`span-rpc-registry-nacos`、`netty-transport`，测试使用 JUnit Jupiter |
 
 ## 构建与测试
 
@@ -106,7 +119,7 @@ mvn -version
 mvn clean verify
 ```
 
-构建成功时，父工程和三个子模块均显示 `SUCCESS`。在 `span-rpc-core/target/surefire-reports/` 和 `span-rpc-examples/target/surefire-reports/` 下分别查看核心测试和双进程调用测试。仅 Nacos 适配模块尚无生产类，构建时会出现空 JAR 警告。
+构建成功时，父工程和三个子模块均显示 `SUCCESS`。在 `span-rpc-core/target/surefire-reports/` 和 `span-rpc-examples/target/surefire-reports/` 下分别查看核心测试和双进程调用测试。真实 Nacos 验证由上面的独立示例运行。
 
 如需同时检查模块依赖，在同一次构建中输出依赖树，无需预先执行 `mvn install`。
 

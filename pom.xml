@@ -22,6 +22,7 @@
         <junit.version>5.13.4</junit.version>
         <netty.version>4.2.22.Final</netty.version>
         <jackson-core.version>2.21.10</jackson-core.version>
+        <nacos-client.version>3.3.2</nacos-client.version>
     </properties>
 
     <dependencyManagement>
@@ -47,6 +48,11 @@
                 <groupId>com.fasterxml.jackson.core</groupId>
                 <artifactId>jackson-core</artifactId>
                 <version>${jackson-core.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.alibaba.nacos</groupId>
+                <artifactId>nacos-client</artifactId>
+                <version>${nacos-client.version}</version>
             </dependency>
             <dependency>
                 <groupId>org.junit.jupiter</groupId>

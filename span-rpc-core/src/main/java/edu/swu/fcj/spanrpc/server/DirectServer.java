@@ -2,6 +2,7 @@ package edu.swu.fcj.spanrpc.server;
 
 import edu.swu.fcj.spanrpc.codec.ByteCapacity;
 import edu.swu.fcj.spanrpc.codec.CodecAssembly;
+import edu.swu.fcj.spanrpc.config.IpEndpoint;
 import edu.swu.fcj.spanrpc.config.LifecycleConfig;
 import edu.swu.fcj.spanrpc.config.RegistryMode;
 import edu.swu.fcj.spanrpc.config.SerializationConfig;
@@ -19,6 +20,7 @@ import edu.swu.fcj.spanrpc.lifecycle.LifecycleWait;
 import edu.swu.fcj.spanrpc.protocol.OutboundFrame;
 import edu.swu.fcj.spanrpc.protocol.ProtocolAssembly;
 import edu.swu.fcj.spanrpc.protocol.WireProtocol;
+import edu.swu.fcj.spanrpc.registry.ServiceRegistrar;
 import edu.swu.fcj.spanrpc.time.Deadline;
 import edu.swu.fcj.spanrpc.time.NanoClock;
 import edu.swu.fcj.spanrpc.transport.FrameLease;
@@ -29,6 +31,7 @@ import io.netty.channel.Channel;
 import io.netty.channel.socket.nio.NioSocketChannel;
 
 import java.net.InetSocketAddress;
+import java.util.Arrays;
 import java.util.Objects;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
@@ -38,7 +41,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
-/** 直连提供者，持有监听端点、有界业务执行器和固定的服务定义。 */
+/** TCP 提供者，持有监听端点、有界业务执行器和固定的服务定义。 */
 public final class DirectServer implements AutoCloseable {
     private static final int WORKERS = 4;
     private static final int REQUEST_TIMEOUT_MILLIS = 5000;
@@ -50,17 +53,30 @@ public final class DirectServer implements AutoCloseable {
     private final LifecycleConfig config;
     private final LifecycleModel lifecycle;
     private final ServiceDefinition[] definitions;
+    private final ServiceRegistrar registrar;
+    private final IpEndpoint advertised;
     private RuntimeResources resources;
     private boolean starting;
     private CloseRequest closing;
 
     public DirectServer(ServerConfig config, ServiceDefinition... definitions) {
-        this(listenAddress(config), config.transport(), config.serialization(), config.lifecycle(), definitions);
+        this(config, null, definitions);
+    }
+
+    public DirectServer(ServerConfig config, ServiceRegistrar registrar, ServiceDefinition... definitions) {
+        this(listenAddress(config, registrar), config.transport(), config.serialization(), config.lifecycle(),
+                registrar, config.advertised(), definitions);
     }
 
     /** 本地直连绑定，允许端口 0 由系统分配。 */
     public DirectServer(InetSocketAddress address, TransportConfig transport, SerializationConfig serialization,
                         LifecycleConfig config, ServiceDefinition... definitions) {
+        this(address, transport, serialization, config, null, null, definitions);
+    }
+
+    private DirectServer(InetSocketAddress address, TransportConfig transport, SerializationConfig serialization,
+                         LifecycleConfig config, ServiceRegistrar registrar, IpEndpoint advertised,
+                         ServiceDefinition[] definitions) {
         this.address = Objects.requireNonNull(address);
         if (address.isUnresolved() || address.getAddress().isMulticastAddress()) {
             throw new IllegalArgumentException("Expected a resolved unicast listen address");
@@ -69,11 +85,15 @@ public final class DirectServer implements AutoCloseable {
         this.serialization = Objects.requireNonNull(serialization);
         this.config = Objects.requireNonNull(config);
         this.definitions = definitions.clone();
+        this.registrar = registrar;
+        this.advertised = advertised;
         lifecycle = new LifecycleModel(NanoClock.SYSTEM, config);
     }
 
-    private static InetSocketAddress listenAddress(ServerConfig config) {
-        if (config.mode() != RegistryMode.DIRECT) throw new IllegalArgumentException("Expected DIRECT configuration");
+    private static InetSocketAddress listenAddress(ServerConfig config, ServiceRegistrar registrar) {
+        if ((config.mode() == RegistryMode.NACOS) != (registrar != null)) {
+            throw new IllegalArgumentException("Registry mode and registrar must match");
+        }
         return new InetSocketAddress(config.listen().address(), config.listen().port());
     }
 
@@ -87,6 +107,7 @@ public final class DirectServer implements AutoCloseable {
         RuntimeResources opened = null;
         boolean started = false;
         boolean interrupted = false;
+        Failure startFailure = Failure.local(RpcErrorCode.NOT_READY, FailureStage.LIFECYCLE);
         try {
             opened = new RuntimeResources();
             synchronized (this) {
@@ -95,6 +116,13 @@ public final class DirectServer implements AutoCloseable {
             }
             var bind = opened.endpoint.listen(address);
             bind.get(budget.remainingNanos(), TimeUnit.NANOSECONDS);
+            if (registrar != null) {
+                synchronized (this) {
+                    if (lifecycle.state() != LifecycleState.STARTING || budget.expired()) throw unavailable();
+                }
+                registrar.register(Arrays.stream(definitions).map(ServiceDefinition::identity).toList(),
+                        advertised, budget);
+            }
             synchronized (this) {
                 started = lifecycle.finishStart(budget, null);
                 if (!started) throw unavailable();
@@ -103,6 +131,9 @@ public final class DirectServer implements AutoCloseable {
         } catch (InterruptedException failure) {
             interrupted = true;
             throw unavailable();
+        } catch (RpcException failure) {
+            startFailure = Failure.local(failure.code(), failure.stage());
+            throw failure;
         } catch (Exception failure) {
             throw unavailable();
         } finally {
@@ -110,13 +141,12 @@ public final class DirectServer implements AutoCloseable {
                 if (!started) {
                     Deadline cleanup;
                     synchronized (this) {
-                        lifecycle.finishStart(budget, Failure.local(RpcErrorCode.NOT_READY, FailureStage.LIFECYCLE));
+                        lifecycle.finishStart(budget, startFailure);
                         cleanup = closing == null ? lifecycle.failureCleanupDeadline().orElseThrow() : closing.deadline();
                     }
-                    if (opened != null) {
-                        opened.stop();
-                        opened.await(cleanup);
-                    }
+                    if (opened != null) opened.stop();
+                    if (registrar != null) registrar.shutdown(cleanup);
+                    if (opened != null) opened.await(cleanup);
                 }
             } finally {
                 synchronized (this) {
@@ -138,7 +168,7 @@ public final class DirectServer implements AutoCloseable {
         return new Snapshot(resources.responses.get(), resources.connectionsUsed, channel != null && channel.isOpen());
     }
 
-    /** 读取当前责任，可用于超期关闭后确认迟到释放。 */
+    /** 读取当前 TCP 与业务执行责任，可用于超期关闭后确认迟到释放。 */
     public synchronized CleanupReport cleanupSnapshot() {
         long remaining = (starting ? 1 : 0) + (resources == null ? 0 : resources.remaining());
         return new CleanupReport(remaining, 0);
@@ -157,16 +187,19 @@ public final class DirectServer implements AutoCloseable {
             closing = request;
             owned = resources;
         }
+        CleanupReport registryReport = new CleanupReport(0, 0);
         CleanupReport report;
         try {
-            if (owned != null) {
-                owned.stop();
-                owned.await(request.deadline());
-            }
+            if (owned != null) owned.stop();
+            if (registrar != null) registryReport = registrar.shutdown(request.deadline());
+            if (owned != null) owned.await(request.deadline());
         } finally {
             synchronized (this) {
                 LifecycleWait.until(this, request.deadline(), () -> !starting);
-                report = lifecycle.finishClose(request, cleanupSnapshot());
+                report = lifecycle.finishClose(request, new CleanupReport(
+                        cleanupSnapshot().remainingLocalResponsibilities()
+                                + registryReport.remainingLocalResponsibilities(),
+                        registryReport.uncertainRemoteResponsibilities()));
                 notifyAll();
             }
         }
