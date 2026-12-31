@@ -2,18 +2,22 @@ package edu.swu.fcj.spanrpc.examples.direct;
 
 import edu.swu.fcj.spanrpc.config.CallOverrides;
 import edu.swu.fcj.spanrpc.config.IpEndpoint;
+import edu.swu.fcj.spanrpc.config.LifecycleConfig;
+import edu.swu.fcj.spanrpc.config.SerializationConfig;
 import edu.swu.fcj.spanrpc.error.ExecutionSummary;
 import edu.swu.fcj.spanrpc.error.FailureOrigin;
 import edu.swu.fcj.spanrpc.error.RpcErrorCode;
 import edu.swu.fcj.spanrpc.error.RpcException;
 import edu.swu.fcj.spanrpc.protocol.FrameHeader;
 import edu.swu.fcj.spanrpc.protocol.WireProtocol;
+import edu.swu.fcj.spanrpc.server.DirectServer;
 import edu.swu.fcj.spanrpc.server.ServiceDefinition;
 import org.junit.jupiter.api.Test;
 
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.ByteBuffer;
@@ -30,6 +34,29 @@ import java.util.function.IntConsumer;
 import static org.junit.jupiter.api.Assertions.*;
 
 class DirectRpcTest {
+    @Test
+    void bothJvmsExposeAndConsumeServices() throws Exception {
+        try (var server = new DirectServer(new InetSocketAddress("127.0.0.1", 0), DirectProvider.TRANSPORT,
+                SerializationConfig.defaults(), LifecycleConfig.defaults(),
+                ServiceDefinition.prepare(Calculator.class, new CalculatorImpl()),
+                ServiceDefinition.prepare(GreetingService.class, (GreetingService) name -> "Hello, " + name + "!"))) {
+            var bound = server.start();
+            withProvider(TwoWayProvider.class, 1, (port, output) -> {
+                try (var client = DirectConsumer.openClient()) {
+                    assertEquals("Hello, B! / 42", client.refer(PeerService.class, endpoint(port)).describe("B"));
+                    assertTrue(client.shutdown().complete());
+                }
+            }, Integer.toString(bound.getPort()));
+            assertEquals(2, server.snapshot().responsesSubmitted());
+            assertEquals(1, server.snapshot().connectionsUsed());
+            assertTrue(server.shutdown().complete());
+            try (var rebound = new ServerSocket()) {
+                rebound.setReuseAddress(true);
+                rebound.bind(bound);
+            }
+        }
+    }
+
     @Test
     void matchesOutOfOrderRepliesFromOneProviderConnection() throws Exception {
         withProvider(OverlapProvider.class, 3, (port, output) -> {
@@ -241,6 +268,22 @@ class DirectRpcTest {
 
     public interface Generic<T> { T echo(T value); }
 
+    public interface PeerService { String describe(String name); }
+
+    public static final class TwoWayProvider {
+        public static void main(String[] args) throws Exception {
+            var peer = endpoint(Integer.parseInt(args[2]));
+            try (var client = DirectConsumer.openClient()) {
+                var calculator = client.refer(Calculator.class, peer);
+                var greeting = client.refer(GreetingService.class, peer);
+                DirectProvider.serve(Integer.parseInt(args[0]), Integer.parseInt(args[1]),
+                        ServiceDefinition.prepare(PeerService.class,
+                                (PeerService) name -> greeting.greet(name) + " / " + calculator.divide(84, 2)));
+                assertTrue(client.shutdown().complete());
+            }
+        }
+    }
+
     public interface Calls extends Generic<String> {
         @Override String echo(String value);
         String echo(Integer value);
@@ -309,13 +352,15 @@ class DirectRpcTest {
         }).get(10, TimeUnit.SECONDS);
     }
 
-    private static void withProvider(Class<?> entryPoint, int requestCount, ProviderCall call) throws Exception {
+    private static void withProvider(Class<?> entryPoint, int requestCount, ProviderCall call, String... arguments)
+            throws Exception {
         var command = new ArrayList<String>();
         command.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
         String socketDir = System.getProperty("jdk.net.unixdomain.tmpdir");
         if (socketDir != null) command.add("-Djdk.net.unixdomain.tmpdir=" + socketDir);
         command.addAll(List.of("-cp", System.getProperty("surefire.test.class.path", System.getProperty("java.class.path")),
                 entryPoint.getName(), "0", Integer.toString(requestCount)));
+        command.addAll(List.of(arguments));
         Process provider = new ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.INHERIT).start();
         var output = provider.inputReader();
         try {

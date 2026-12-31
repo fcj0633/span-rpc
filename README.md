@@ -73,9 +73,11 @@ try (var client = new DirectClient(config)) {
 
 客户端可以在 `start()` 前准备引用，业务调用从启动成功后开始。提供者由 `DirectServer.start()` 绑定端口。应用控制线程可对任一角色调用 `shutdown()` 获取 `CleanupReport`，其中记录关闭期限内仍未确认释放的责任。见 [DEMO-06 直连启动与有界关闭](docs/04-development/tasks/DEMO-06-直连启动与有界关闭.md)。
 
+双 JVM 同时提供与消费服务的验收入口、测试范围和结果见 [D5-01 双进程直连主路径](docs/04-development/tasks/D5-01-双进程直连主路径验收.md)。
+
 ## 验证 Nacos 注册、调用与注销
 
-准备独立的 Nacos 3.3.2 单节点，启用认证，确保本机可以访问客户端 HTTP 端口和 gRPC 端口。Docker 环境可按 [Nacos 官方部署说明](https://nacos.io/en/docs/latest/quickstart/quick-start-docker/)启动，并在首次运行时初始化管理员。以下命令使用本机默认 HTTP 端口 `8848` 和 gRPC 端口 `9848`。如需映射其他端口，保持两者相差 1000。
+准备独立的 Nacos 3.3.2 单节点。Windows 可解压 [Nacos 3.3.2 官方发行包](https://github.com/alibaba/nacos/releases/tag/3.3.2)，从解压目录运行 `.\bin\startup.cmd -m standalone`。按官方说明配置服务端认证密钥和身份，并在首次运行时初始化管理员。默认客户端 HTTP 端口为 `8848`，gRPC 端口为 `9848`。本地需要换端口时，配置 `nacos.server.main.port` 并把新端口传给示例，gRPC 仍使用主端口加 1000。 [Nacos 官方单机启动说明](https://nacos.io/en/docs/latest/quickstart/quick-start/)
 
 在运行进程的环境中设置 `SPAN_RPC_NACOS_USERNAME` 和 `SPAN_RPC_NACOS_PASSWORD`，凭据由独立测试实例提供。然后在仓库根目录运行。
 
@@ -84,7 +86,7 @@ mvn -B -ntp verify org.apache.maven.plugins:maven-dependency-plugin:3.8.1:copy-d
 java "-Djdk.net.unixdomain.tmpdir=$PWD" -cp "span-rpc-examples/target/classes;span-rpc-examples/target/dependency/*" edu.swu.fcj.spanrpc.examples.nacos.NacosSmoke 8848 19090
 ```
 
-示例在同一 JVM 中装配两端，通过真实 Nacos 查询和本机 TCP 完成调用。提供者注册接口的完整服务身份，客户端用 `client.refer(GreetingService.class)` 创建代理。预期可看到 `REGISTERED`、`RPC Hello, Nacos!` 和 `DEREGISTERED`。最后由独立 SDK 查询确认该实例消失。验证范围见 [DEMO-07](docs/04-development/tasks/DEMO-07-Nacos注册发现与真实调用.md)。
+示例在同一 JVM 中装配两端，通过真实 Nacos 查询和本机 TCP 完成调用。提供者注册接口的完整服务身份，客户端用 `client.refer(GreetingService.class)` 创建代理。预期可看到 `REGISTERED`、`RPC Hello, Nacos!` 和 `DEREGISTERED`。最后由独立 SDK 查询确认该实例消失。完成验证后可关闭本地测试节点。验证范围见 [DEMO-07](docs/04-development/tasks/DEMO-07-Nacos注册发现与真实调用.md)。
 
 ## 当前阶段
 

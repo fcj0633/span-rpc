@@ -21,3 +21,5 @@
 执行命令见 [README](../../../README.md#验证-nacos-注册调用与注销)，验证时传入 `NacosSmoke 18848 19091`。以 `mvn -pl span-rpc-core -am org.apache.maven.plugins:maven-dependency-plugin:3.8.1:tree "-Dincludes=com.alibaba.nacos:*"` 检查父工程和 core，无 Nacos 依赖。示例类路径出现 SLF4J 未配置实现的提示，未影响上述测试。
 
 本切片覆盖单节点、单提供者的主动发现与注销。共享订阅缓存、集群故障恢复、多实例和连接池联动，以及 V1/D6 正式矩阵待各自阶段验证。
+
+[D5-01 主路径复验](D5-01-双进程直连主路径验收.md#实施与验收记录)在完成直连主路径回归后，以本地官方 Nacos 发行包再次验证了注册、发现、真实调用以及关闭注销。
