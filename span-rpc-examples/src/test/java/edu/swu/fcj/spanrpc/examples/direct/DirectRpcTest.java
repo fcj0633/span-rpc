@@ -28,12 +28,14 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.function.IntConsumer;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-class DirectRpcTest {
+public class DirectRpcTest {
     @Test
     void bothJvmsExposeAndConsumeServices() throws Exception {
         try (var server = new DirectServer(new InetSocketAddress("127.0.0.1", 0), DirectProvider.TRANSPORT,
@@ -120,6 +122,80 @@ class DirectRpcTest {
                 firstTimedOut.countDown();
             }
         }
+    }
+
+    @Test
+    void closeStopsAnUnsentCallAndReleasesAConnectionWithASubmittedCall() throws Exception {
+        var requestSeen = new CountDownLatch(1);
+        var encoding = new CountDownLatch(1);
+        var resumeEncoding = new Semaphore(0);
+        try (var threads = Executors.newFixedThreadPool(4);
+             var listener = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"));
+             var client = DirectConsumer.openClient()) {
+            listener.setSoTimeout(5000);
+            var peer = threads.submit(() -> {
+                try (var socket = listener.accept()) {
+                    socket.setSoTimeout(5000);
+                    assertEquals(1, requestId(socket));
+                    reply(socket, 1, "42");
+                    assertEquals(2, requestId(socket));
+                    requestSeen.countDown();
+                    assertEquals(-1, socket.getInputStream().read(), "Received bytes for the unsent request");
+                }
+                return null;
+            });
+            try {
+                var address = endpoint(listener.getLocalPort());
+                var calculator = client.refer(Calculator.class, address);
+                var probe = client.refer(SendProbe.class, address);
+                assertEquals(42, calculator.divide(84, 2));
+                var sent = threads.submit(() -> assertThrows(RpcException.class, () -> calculator.add(7, 12)));
+                assertTrue(requestSeen.await(5, TimeUnit.SECONDS));
+                var unsent = threads.submit(() -> {
+                    SendInput.beforeRead.set(() -> {
+                        encoding.countDown();
+                        resumeEncoding.acquireUninterruptibly();
+                    });
+                    try {
+                        return assertThrows(RpcException.class, () -> probe.send(new SendInput()));
+                    } finally {
+                        SendInput.beforeRead.remove();
+                    }
+                });
+                assertTrue(encoding.await(5, TimeUnit.SECONDS));
+                var closing = threads.submit(client::shutdown);
+                peer.get(5, TimeUnit.SECONDS);
+                assertFalse(closing.isDone(), "Encoding still owns part of the call");
+                var submitted = sent.get(5, TimeUnit.SECONDS);
+                assertEquals(RpcErrorCode.CLOSING, submitted.code());
+                assertEquals(new ExecutionSummary(1, false, true), submitted.executionSummary().orElseThrow());
+
+                resumeEncoding.release();
+                var blocked = unsent.get(5, TimeUnit.SECONDS);
+                assertEquals(RpcErrorCode.CLOSING, blocked.code());
+                assertEquals(ExecutionSummary.empty(), blocked.executionSummary().orElseThrow());
+                var report = closing.get(5, TimeUnit.SECONDS);
+                assertTrue(report.complete(), report.toString());
+                assertSame(report, client.shutdown());
+            } finally {
+                resumeEncoding.release();
+            }
+        }
+    }
+
+    public interface SendProbe { int send(SendInput input); }
+
+    public static class SendInput {
+        private static final ThreadLocal<Runnable> beforeRead = new ThreadLocal<>();
+        private int value;
+
+        public int getValue() {
+            var hook = beforeRead.get();
+            if (hook != null) hook.run();
+            return value;
+        }
+
+        public void setValue(int value) { this.value = value; }
     }
 
     @Test

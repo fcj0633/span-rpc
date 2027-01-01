@@ -319,16 +319,20 @@ public final class DirectClient implements AutoCloseable {
         CloseRequest request;
         DirectConnection current;
         synchronized (this) {
-            request = lifecycle.beginClose();
+            current = connection;
+            // 与发送接管共用连接门闩。客户端锁始终先于连接锁。
+            synchronized (current == null ? this : current) {
+                request = lifecycle.beginClose();
+                if (request.owner()) {
+                    stopAccepting();
+                    if (current != null) current.stopAdmission();
+                }
+            }
             if (!request.owner()) {
                 LifecycleWait.until(this, request.deadline(), () -> lifecycle.closeReport().isPresent());
                 return lifecycle.closeReport().orElseThrow(
                         () -> local(RpcErrorCode.CLOSING, FailureStage.LIFECYCLE, ExecutionSummary.empty()));
             }
-            stopAccepting();
-            current = connection;
-            // 客户端锁在连接锁之前。发送接管与停止许可在连接锁上确定顺序。
-            if (current != null) current.stopAdmission();
         }
         if (current != null) current.shutdownTransport();
         codec.close();
